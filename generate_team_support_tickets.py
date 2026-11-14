@@ -1,0 +1,845 @@
+"""Generate synthetic FIS Asset Finance Team Support ticket JSON."""
+
+from __future__ import annotations
+
+import json
+import random
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+SEED = 42
+OUTPUT = Path(__file__).with_name("team-support-tickets.json")
+
+CONSULTANTS = [
+    "Gaurav Singh",
+    "Sumit Pandey",
+    "Vijay Kumar",
+    "Abby Lee",
+    "Christy Martin",
+    "Amita Nangia",
+    "Patrick Lamen",
+    "Matthew Fisher",
+]
+
+GROUPS = [
+    "AF - Support Team",
+    "AF - Development Team",
+    "AF - AMS",
+    "AF - Change Request Team",
+    "AF - Professional Services",
+]
+
+STATUSES = [
+    "Assigned to Support Queue",
+    "Additional Information requested for the client",
+    "In Progress - Support Investigation",
+    "In Progress",
+    "Script Requested",
+    "In Progress - Script Development",
+    "Script Ready for Release",
+    "RCA Requested",
+    "RCA In Progress",
+    "RCA Completed",
+    "Client to confirm if issue is resolved",
+    "Closed",
+    "Support Closed - Client to Test",
+]
+
+SEVERITIES = ["4 - Low", "3 - Medium", "2 - High", "1 - Critical"]
+
+COMPONENTS = [
+    "Accounting",
+    "Cash Management",
+    "Collections",
+    "Contract End of Life",
+    "Contract Servicing",
+    "Party",
+    "Pricing",
+]
+
+CLIENTS = [
+    "CNH Industries",
+    "TLT",
+    "Nissan",
+    "BMW US",
+    "Canadian Bank",
+    "ICICI BANK",
+    "HDFC Thailand",
+    "ANZ",
+    "Scania Europe",
+]
+
+PRODUCTS = [
+    "loan",
+    "lease",
+    "hire purchase",
+    "vehicle finance",
+    "equipment finance",
+]
+
+ISSUE_TEMPLATES = {
+    "Accounting": [
+        "GL posting mismatch for {product} schedule after mid-term amendment",
+        "Deferred income reversal incorrect on early settlement of {product}",
+        "VAT/GST calculation rounding difference on invoice batch",
+        "Asset depreciation stop date not aligning with contract termination",
+        "Suspense account not clearing after payment allocation",
+    ],
+    "Cash Management": [
+        "Direct debit file rejected by bank for {client} origination batch",
+        "Unallocated cash not matching contract after part payment",
+        "Payment reversal not releasing held funds on {product}",
+        "Lockbox remittance mapping failed for dealer-funded contracts",
+        "Split payment not applied to principal and interest correctly",
+    ],
+    "Collections": [
+        "Delinquency bucket not advancing after missed installment",
+        "Promise-to-pay not stopping automated reminder letters",
+        "Write-off workflow stuck after approval for {product}",
+        "Collection activity history missing for transferred party",
+        "Late fee not waived after hardship flag applied",
+    ],
+    "Contract End of Life": [
+        "Residual value settlement quote incorrect at contract maturity",
+        "Return inspection fee not posting on {product} termination",
+        "Balloon payment invoice not generated at end of term",
+        "Title release checklist incomplete after payoff",
+        "Early termination penalty using outdated rate card",
+    ],
+    "Contract Servicing": [
+        "Rate change not recalculating remaining {product} installments",
+        "Mid-term asset substitution failing validation",
+        "Insurance premium add-on not billed on next due date",
+        "Contract status remains Active after full payoff",
+        "Amendment effective date overlapping existing variation",
+    ],
+    "Party": [
+        "Dealer hierarchy not cascading permissions to branch users",
+        "Guarantor details not copying to new {product} application",
+        "KYC refresh flag blocking contract activation",
+        "Duplicate party created after address change from dealer portal",
+        "Beneficial owner linkage missing on corporate customer",
+    ],
+    "Pricing": [
+        "Quote APR differs from booked {product} after parameter change",
+        "Subsidy rate not applying for manufacturer-supported deal",
+        "Fee schedule missing documentation fee for {client} product pack",
+        "Residual percent table returning stale version in quote",
+        "Campaign rate expiry not honoured on cloned quote",
+    ],
+}
+
+GROUP_BY_STATUS = {
+    "Assigned to Support Queue": "AF - Support Team",
+    "Additional Information requested for the client": "AF - Support Team",
+    "In Progress - Support Investigation": "AF - Support Team",
+    "In Progress": "AF - Support Team",
+    "Script Requested": "AF - Development Team",
+    "In Progress - Script Development": "AF - Development Team",
+    "Script Ready for Release": "AF - Development Team",
+    "RCA Requested": "AF - AMS",
+    "RCA In Progress": "AF - AMS",
+    "RCA Completed": "AF - AMS",
+    "Client to confirm if issue is resolved": "AF - Support Team",
+    "Closed": "AF - Support Team",
+    "Support Closed - Client to Test": "AF - Support Team",
+}
+
+
+def iso(dt: datetime) -> str:
+    return dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def build_ticket_number(seq: int) -> str:
+    return f"AF-TST-{seq:06d}"
+
+
+def jira_key(rng: random.Random, status: str, group: str) -> str | None:
+    """At most one JIRA issue can be linked to a Team Support ticket."""
+    needs_jira = group in {
+        "AF - Development Team",
+        "AF - Change Request Team",
+        "AF - Professional Services",
+    } or status in {
+        "Script Requested",
+        "In Progress - Script Development",
+        "Script Ready for Release",
+        "RCA Requested",
+        "RCA In Progress",
+        "RCA Completed",
+    }
+    if needs_jira or rng.random() < 0.35:
+        prefix = {
+            "AF - Change Request Team": "AFCR",
+            "AF - Professional Services": "AFPS",
+            "AF - AMS": "AFAMS",
+            "AF - Development Team": "AFDEV",
+        }.get(group, "AFSUP")
+        return f"{prefix}-{rng.randint(1200, 9800)}"
+    return None
+
+
+def snow_incidents(rng: random.Random, client: str) -> list[dict]:
+    """Multiple ServiceNow records can be linked to one Team Support ticket."""
+    count = rng.choices([0, 1, 2, 3], weights=[8, 45, 32, 15])[0]
+    records = []
+    used = set()
+    for _ in range(count):
+        kind = rng.choice(["INC", "RITM", "CHG"])
+        number = f"{kind}{rng.randint(10_000_000, 19_999_999)}"
+        if number in used:
+            continue
+        used.add(number)
+        records.append(
+            {
+                "number": number,
+                "sourceSystem": "ServiceNow",
+                "client": client,
+                "shortDescription": rng.choice(
+                    [
+                        "Production incident raised by client operations",
+                        "Service request for data correction",
+                        "Change linked to weekend release",
+                        "P1/P2 incident from client service desk",
+                    ]
+                ),
+            }
+        )
+    return records
+
+
+def choose_group(rng: random.Random, status: str) -> str:
+    preferred = GROUP_BY_STATUS.get(status, "AF - Support Team")
+    if status in {"In Progress", "Assigned to Support Queue", "Script Requested"}:
+        if rng.random() < 0.28:
+            return rng.choice(
+                ["AF - Change Request Team", "AF - Professional Services", "AF - AMS"]
+            )
+    return preferred
+
+
+PUBLIC_STATUSES = {
+    "Additional Information requested for the client",
+    "Client to confirm if issue is resolved",
+    "Support Closed - Client to Test",
+    "Closed",
+    "Script Ready for Release",
+}
+
+SOLUTION_STATUSES = {
+    "Client to confirm if issue is resolved",
+    "Closed",
+    "Support Closed - Client to Test",
+    "Script Ready for Release",
+}
+
+# Public Tag is shared with the client. Post Tag is internal communication.
+TAGS = {
+    "Public Tag": "Communication is shared with the client.",
+    "Post Tag": "Internal communication.",
+}
+
+
+def tag_for(status: str) -> str:
+    return "Public Tag" if status in PUBLIC_STATUSES else "Post Tag"
+
+
+def investigation_notes(
+    rng: random.Random,
+    step: str,
+    scenario: str,
+    component: str,
+    client: str,
+    product: str,
+    contract_ref: str,
+    environment: str,
+) -> dict:
+    """Structured investigation note for one status change."""
+    if step == "Assigned to Support Queue":
+        return {
+            "scenario": "Ticket Triage",
+            "investigationPerformed": [
+                f"Ticket logged for {client} {component} on contract {contract_ref}.",
+                f"Environment recorded as {environment}. Product type is {product}.",
+                "Initial severity and component assigned from the client report.",
+            ],
+            "logFindings": ["Application logs not yet reviewed."],
+            "databaseFindings": ["Database checks not yet started."],
+            "networkInfrastructure": ["No infrastructure check performed at triage."],
+            "actionTaken": [
+                "Ticket created and placed on the Asset Finance support queue.",
+                "Support consultant assigned.",
+            ],
+            "rootCause": None,
+            "probableCause": "Not yet determined.",
+            "currentStatus": "Assigned to Support Queue",
+            "nextAction": [
+                "Support consultant to start investigation using the reported workflow, logs, and contract evidence.",
+            ],
+        }
+
+    if scenario == "Application Error":
+        root = None
+        probable = "Issue appears to originate from application processing logic."
+        logs = [
+            "Reviewed application logs for the reported timeframe.",
+            f"Identified multiple exceptions related to {component} request processing on {contract_ref}.",
+            "Additional log analysis is required to identify the exact failure point.",
+        ]
+        db = [
+            "Verified database connectivity and confirmed successful connections.",
+            "No database corruption or availability issue observed.",
+        ]
+        net = ["No infrastructure-level issues observed."]
+        performed = [
+            f"Reviewed the {product} workflow for contract {contract_ref} in {environment}.",
+            "Compared the failing request with a successful transaction in the same component.",
+        ]
+        actions = [
+            "Captured the exception stack and correlated it to the client timestamp.",
+            "Recorded the failing request payload for development.",
+        ]
+        nxt = ["Engage application development team for further analysis."]
+        if step in {"Script Requested", "In Progress - Script Development", "Script Ready for Release"}:
+            actions.append("Data-correction or code-fix script requested from development.")
+            nxt = ["Development to complete the script and confirm the release window."]
+        if step in {"Client to confirm if issue is resolved", "Support Closed - Client to Test", "Closed"}:
+            probable = "Application processing exception addressed pending client confirmation."
+            nxt = [f"Client {client} to retest the {component} transaction and confirm the outcome."]
+    elif scenario == "Database Performance Issue":
+        root = None
+        probable = "Performance degradation may be related to indexing or data volume."
+        logs = [
+            f"Application logs show slow {component} responses for contract {contract_ref}.",
+            "No unhandled application exception found in the reported window.",
+        ]
+        db = [
+            "Reviewed database health and server status.",
+            "Database is online and accessible.",
+            "Executed the affected query and reproduced the issue.",
+            "Execution plan indicates a high-cost table scan.",
+            "No database corruption detected.",
+        ]
+        net = ["Network latency to the database host is within the normal range."]
+        performed = [
+            "Reviewed database health, server status, and the affected query.",
+            "Compared the execution plan with a known-good run.",
+        ]
+        actions = [
+            "Captured the execution plan and query duration for the failing transaction.",
+            "Confirmed there is no corruption or availability outage.",
+        ]
+        nxt = ["Review indexing strategy and query optimization options."]
+        if step in {"RCA Requested", "RCA In Progress", "RCA Completed"}:
+            nxt = ["AMS to document the query plan and recommend an index or statistics change."]
+    elif scenario == "Network Connectivity Issue":
+        root = None
+        probable = "Issue may be related to firewall, proxy, or network restrictions."
+        logs = [
+            "Application services on the source host are operational.",
+            f"Outbound call from {component} failed before a business response was returned.",
+        ]
+        db = ["Database connectivity from the application tier is healthy."]
+        net = [
+            f"Verified application availability from the {environment} source server.",
+            "Tested connectivity to the target endpoint.",
+            "DNS resolution completed successfully.",
+            "Communication to the destination endpoint is failing.",
+        ]
+        performed = [
+            "Tested application availability, DNS resolution, and connectivity to the target endpoint.",
+        ]
+        actions = [
+            "Collected source host, target host, port, and timestamp for the failed call.",
+            "Confirmed local application services are operational.",
+        ]
+        nxt = ["Coordinate with the network team to validate access paths and ports."]
+    elif scenario == "Issue Not Reproducible":
+        root = None
+        probable = "The issue appears to be intermittent."
+        logs = [
+            "No relevant errors identified in logs during testing.",
+            f"Log review for {contract_ref} in the reported window did not show a matching exception.",
+        ]
+        db = ["Dependent data for the contract is present and readable."]
+        net = ["Dependent services are available and healthy."]
+        performed = [
+            "Reviewed the reported issue details.",
+            f"Attempted to reproduce the issue using the provided {product} workflow.",
+        ]
+        actions = [
+            "Functionality is currently operating as expected.",
+            "No matching error was found in logs during the retest.",
+        ]
+        nxt = ["Continue monitoring and request additional logs if the issue recurs."]
+        if step == "Additional Information requested for the client":
+            nxt = [
+                f"Request exact timestamp, user id, contract {contract_ref} screenshots, and log extract from {client}.",
+            ]
+    else:
+        root = "Duplicate record insertion attempt caused by application validation logic."
+        probable = "Duplicate key violation during transaction processing."
+        logs = [
+            "Reviewed application and database logs.",
+            f"Identified duplicate key violation during {component} transaction processing on {contract_ref}.",
+        ]
+        db = [
+            "Verified that a record with the same key already exists.",
+            "Database availability and performance are normal.",
+        ]
+        net = ["No network or infrastructure fault observed."]
+        performed = [
+            "Reviewed application and database logs for the failing transaction.",
+            "Confirmed the failing key against the existing contract or party record.",
+        ]
+        actions = [
+            "Ruled out database availability and performance as the cause.",
+            "Documented the duplicate key and the validation path that allowed the insert.",
+        ]
+        nxt = ["Development team to review validation and duplicate handling logic."]
+        if step == "RCA Completed":
+            nxt = ["Share the root cause with the client and track the permanent fix."]
+        if step in {"Client to confirm if issue is resolved", "Support Closed - Client to Test"}:
+            nxt = [f"Client {client} to retest contract {contract_ref} and confirm the duplicate is no longer raised."]
+        if step == "Closed":
+            nxt = ["No further support action. Permanent fix tracked with development if still open."]
+
+    return {
+        "scenario": scenario,
+        "investigationPerformed": performed,
+        "logFindings": logs,
+        "databaseFindings": db,
+        "networkInfrastructure": net,
+        "actionTaken": actions,
+        "rootCause": root if step in {
+            "RCA Completed",
+            "Client to confirm if issue is resolved",
+            "Support Closed - Client to Test",
+            "Closed",
+            "Script Ready for Release",
+        } or scenario == "Root Cause Identified" else None,
+        "probableCause": probable,
+        "currentStatus": step,
+        "nextAction": nxt,
+    }
+
+
+def build_solution(
+    status: str,
+    scenario: str,
+    assignee: str,
+    updated: datetime,
+    component: str,
+    client: str,
+    product: str,
+    contract_ref: str,
+    environment: str,
+    summary: str,
+    linked_jira: str | None,
+) -> dict | None:
+    """Explain the fix once the ticket has a solution the client can use or test."""
+    if status not in SOLUTION_STATUSES:
+        return None
+
+    jira_note = f" Tracked under {linked_jira}." if linked_jira else ""
+    if scenario == "Application Error":
+        cause = (
+            f"The {component} process raised an unhandled exception while posting the {product} "
+            f"transaction on contract {contract_ref}."
+        )
+        fix = (
+            f"Application processing was corrected so the {component} request completes validation "
+            f"before the transaction is committed. The failing contract was reprocessed successfully in {environment}."
+        )
+        steps = [
+            f"Identified the exception in {component} logs for {contract_ref}.",
+            "Corrected the processing path that aborted the request.",
+            f"Reprocessed the {product} transaction and confirmed it completed without error.",
+        ]
+    elif scenario == "Database Performance Issue":
+        cause = (
+            f"The {component} query for contract {contract_ref} was performing a high-cost table scan, "
+            f"which made the {product} transaction time out."
+        )
+        fix = (
+            "The query was rewritten to use the existing contract key, and statistics were refreshed "
+            f"so the optimizer no longer chooses a full scan. Response time in {environment} is back within the normal range."
+        )
+        steps = [
+            "Reproduced the slow query and captured the execution plan.",
+            "Adjusted the query filter and refreshed statistics on the affected tables.",
+            f"Re-ran the {component} transaction for {contract_ref} and confirmed the duration dropped.",
+        ]
+    elif scenario == "Network Connectivity Issue":
+        cause = (
+            f"The {component} service could resolve the target host but could not open the required port "
+            f"from the {environment} application server."
+        )
+        fix = (
+            "Firewall and proxy rules were updated so the application server can reach the destination endpoint. "
+            f"Connectivity from {environment} was retested and the call now returns a business response."
+        )
+        steps = [
+            "Confirmed DNS resolution and isolated the failure to the destination port.",
+            "Network team opened the required path from the application server.",
+            f"Retested the {component} call for {client} and confirmed the endpoint responds.",
+        ]
+    elif scenario == "Issue Not Reproducible":
+        cause = (
+            f"The reported {component} behaviour on contract {contract_ref} could not be reproduced "
+            "with the details supplied, and no matching error was present in the logs."
+        )
+        fix = (
+            f"The {product} workflow was retested in {environment} and completed as expected. "
+            f"Monitoring remains in place for {client}. If the issue returns, a fresh log extract for the same timestamp is required."
+        )
+        steps = [
+            "Retested the reported workflow with the contract and user details provided.",
+            "Confirmed dependent services and data are healthy.",
+            "Closed the investigation as intermittent, with monitoring left active.",
+        ]
+    else:
+        cause = (
+            f"A duplicate key already existed for contract {contract_ref}, and {component} validation "
+            f"allowed a second insert during {product} processing."
+        )
+        fix = (
+            "The duplicate row was corrected and validation now rejects a second insert for the same key "
+            f"before the transaction is saved. Contract {contract_ref} can be processed again without the violation."
+        )
+        steps = [
+            "Matched the failing key to the existing contract or party record.",
+            "Removed or corrected the duplicate data.",
+            "Updated validation so a duplicate insert is rejected with a business message.",
+        ]
+
+    if status == "Script Ready for Release":
+        outcome = (
+            f"A data-correction script for {contract_ref} is built and ready for the next {environment} release window. "
+            f"It has been validated in a non-production run.{jira_note}"
+        )
+        client_action = (
+            f"{client} will be asked to retest after the script is released. Reported issue: {summary}."
+        )
+    elif status == "Support Closed - Client to Test":
+        outcome = f"The correction has been released to {environment}. Support is closed pending client testing.{jira_note}"
+        client_action = f"{client} to test contract {contract_ref} in {component} and report any remaining difference."
+    elif status == "Client to confirm if issue is resolved":
+        outcome = f"The correction has been applied in {environment} and is waiting on client confirmation.{jira_note}"
+        client_action = f"{client} to confirm that the issue '{summary}' no longer occurs on contract {contract_ref}."
+    else:
+        outcome = f"The client confirmed the issue is resolved in {environment}. The ticket is closed.{jira_note}"
+        client_action = "No further client action. Reopen the ticket if the same contract fails again."
+
+    return {
+        "providedAt": iso(updated),
+        "providedBy": assignee,
+        "scenario": scenario,
+        "issue": summary,
+        "cause": cause,
+        "explanation": fix,
+        "stepsApplied": steps,
+        "outcome": outcome.strip(),
+        "clientAction": client_action,
+    }
+
+
+def choose_scenario(rng: random.Random, status: str) -> str:
+    if status.startswith("RCA"):
+        return rng.choices(
+            ["Root Cause Identified", "Database Performance Issue", "Application Error"],
+            weights=[5, 3, 2],
+            k=1,
+        )[0]
+    if status == "Additional Information requested for the client":
+        return rng.choice(["Issue Not Reproducible", "Application Error", "Network Connectivity Issue"])
+    return rng.choice(
+        [
+            "Application Error",
+            "Database Performance Issue",
+            "Network Connectivity Issue",
+            "Issue Not Reproducible",
+            "Root Cause Identified",
+        ]
+    )
+
+
+def build_history(
+    rng: random.Random,
+    created: datetime,
+    updated: datetime,
+    assignee: str,
+    status: str,
+    component: str,
+    client: str,
+    product: str,
+    contract_ref: str,
+    environment: str,
+) -> list[dict]:
+    path_prefixes = {
+        "Assigned to Support Queue": ["Assigned to Support Queue"],
+        "Additional Information requested for the client": [
+            "Assigned to Support Queue",
+            "In Progress - Support Investigation",
+            "Additional Information requested for the client",
+        ],
+        "In Progress - Support Investigation": [
+            "Assigned to Support Queue",
+            "In Progress - Support Investigation",
+        ],
+        "In Progress": [
+            "Assigned to Support Queue",
+            "In Progress - Support Investigation",
+            "In Progress",
+        ],
+        "Script Requested": [
+            "Assigned to Support Queue",
+            "In Progress - Support Investigation",
+            "Script Requested",
+        ],
+        "In Progress - Script Development": [
+            "Assigned to Support Queue",
+            "In Progress - Support Investigation",
+            "Script Requested",
+            "In Progress - Script Development",
+        ],
+        "Script Ready for Release": [
+            "Assigned to Support Queue",
+            "Script Requested",
+            "In Progress - Script Development",
+            "Script Ready for Release",
+        ],
+        "RCA Requested": [
+            "Assigned to Support Queue",
+            "In Progress - Support Investigation",
+            "RCA Requested",
+        ],
+        "RCA In Progress": [
+            "Assigned to Support Queue",
+            "RCA Requested",
+            "RCA In Progress",
+        ],
+        "RCA Completed": [
+            "Assigned to Support Queue",
+            "RCA Requested",
+            "RCA In Progress",
+            "RCA Completed",
+        ],
+        "Client to confirm if issue is resolved": [
+            "Assigned to Support Queue",
+            "In Progress - Support Investigation",
+            "In Progress",
+            "Client to confirm if issue is resolved",
+        ],
+        "Support Closed - Client to Test": [
+            "Assigned to Support Queue",
+            "In Progress",
+            "Support Closed - Client to Test",
+        ],
+        "Closed": [
+            "Assigned to Support Queue",
+            "In Progress - Support Investigation",
+            "In Progress",
+            "Client to confirm if issue is resolved",
+            "Closed",
+        ],
+    }
+    steps = path_prefixes.get(status, [status])
+    scenario = choose_scenario(rng, status)
+    history = []
+    span = max((updated - created).total_seconds(), 3600)
+    for i, step in enumerate(steps):
+        at = created + timedelta(seconds=span * i / max(len(steps) - 1, 1))
+        notes = investigation_notes(
+            rng, step, scenario, component, client, product, contract_ref, environment
+        )
+        tag = tag_for(step)
+        history.append(
+            {
+                "at": iso(at),
+                "fromStatus": None if i == 0 else steps[i - 1],
+                "toStatus": step,
+                "changedBy": "System" if i == 0 else assignee,
+                "tags": [tag],
+                "investigationNotes": notes,
+                "comment": notes["nextAction"][0],
+            }
+        )
+    return history
+
+
+def generate(n: int = 60) -> dict:
+    rng = random.Random(SEED)
+    now = datetime(2026, 11, 13, 16, 30, tzinfo=timezone.utc)
+    tickets = []
+
+    # Keep status coverage reasonably even, with more open work than closed.
+    status_weights = [
+        8,
+        6,
+        9,
+        8,
+        5,
+        6,
+        4,
+        3,
+        4,
+        3,
+        5,
+        6,
+        5,
+    ]
+
+    for seq in range(1, n + 1):
+        status = rng.choices(STATUSES, weights=status_weights, k=1)[0]
+        component = rng.choice(COMPONENTS)
+        client = rng.choice(CLIENTS)
+        product = rng.choice(PRODUCTS)
+        assignee = rng.choice(CONSULTANTS)
+        group = choose_group(rng, status)
+        severity = rng.choices(SEVERITIES, weights=[28, 42, 22, 8], k=1)[0]
+        age_days = rng.randint(1, 120)
+        created = now - timedelta(days=age_days, hours=rng.randint(0, 20), minutes=rng.randint(0, 59))
+        if status == "Closed":
+            updated = created + timedelta(days=rng.randint(2, min(45, age_days)))
+        else:
+            updated = now - timedelta(hours=rng.randint(0, 72), minutes=rng.randint(0, 59))
+            if updated < created:
+                updated = created + timedelta(hours=2)
+
+        summary = rng.choice(ISSUE_TEMPLATES[component]).format(product=product, client=client)
+        contract_ref = f"{client[:3].upper()}-{rng.randint(100000, 999999)}"
+        environment = rng.choice(["Production", "UAT", "SIT"])
+        linked_jira = jira_key(rng, status, group)
+        history = build_history(
+            rng,
+            created,
+            updated,
+            assignee,
+            status,
+            component,
+            client,
+            product,
+            contract_ref,
+            environment,
+        )
+        scenario = history[-1]["investigationNotes"]["scenario"]
+
+        ticket = {
+            "ticketNumber": build_ticket_number(seq),
+            "assignedTo": assignee,
+            "group": group,
+            "status": status,
+            "severity": severity,
+            "component": component,
+            "clientName": client,
+            "linkedJira": linked_jira,
+            "linkedSnow": snow_incidents(rng, client),
+            "summary": summary,
+            "description": (
+                f"Client {client} reported an issue in {component} on the FIS Asset Finance "
+                f"platform while processing a {product} contract {contract_ref} in {environment}. "
+                f"Support is investigating process, parameter and data impacts across dealer, "
+                f"branch and direct origination channels."
+            ),
+            "product": product,
+            "contractReference": contract_ref,
+            "environment": environment,
+            "createdAt": iso(created),
+            "updatedAt": iso(updated),
+            "createdBy": "Client Portal / Service Desk",
+            "solution": build_solution(
+                status,
+                scenario,
+                assignee,
+                updated,
+                component,
+                client,
+                product,
+                contract_ref,
+                environment,
+                summary,
+                linked_jira,
+            ),
+            "statusHistory": history,
+        }
+        tickets.append(ticket)
+
+    # Guarantee every reference value appears at least once.
+    def first_missing(values: list[str], key: str) -> str | None:
+        present = {t[key] for t in tickets}
+        for value in values:
+            if value not in present:
+                return value
+        return None
+
+    for i, ticket in enumerate(tickets):
+        missing_group = first_missing(GROUPS, "group")
+        if missing_group:
+            ticket["group"] = missing_group
+            continue
+        missing_consultant = first_missing(CONSULTANTS, "assignedTo")
+        if missing_consultant:
+            ticket["assignedTo"] = missing_consultant
+            continue
+        missing_client = first_missing(CLIENTS, "clientName")
+        if missing_client:
+            ticket["clientName"] = missing_client
+            continue
+        missing_component = first_missing(COMPONENTS, "component")
+        if missing_component:
+            ticket["component"] = missing_component
+            continue
+        missing_status = first_missing(STATUSES, "status")
+        if missing_status:
+            ticket["status"] = missing_status
+            continue
+        missing_severity = first_missing(SEVERITIES, "severity")
+        if missing_severity:
+            ticket["severity"] = missing_severity
+            continue
+        break
+
+    return {
+        "platform": "FIS Asset Finance",
+        "system": "Team Support Ticket System",
+        "generatedAt": iso(now),
+        "seed": SEED,
+        "count": len(tickets),
+        "referenceData": {
+            "consultants": CONSULTANTS,
+            "groups": GROUPS,
+            "statuses": STATUSES,
+            "severities": SEVERITIES,
+            "components": COMPONENTS,
+            "clients": CLIENTS,
+            "tags": TAGS,
+            "solutionStatuses": sorted(SOLUTION_STATUSES),
+            "investigationNoteFields": [
+                "investigationPerformed",
+                "logFindings",
+                "databaseFindings",
+                "networkInfrastructure",
+                "actionTaken",
+                "rootCause",
+                "probableCause",
+                "currentStatus",
+                "nextAction",
+            ],
+            "linkRules": {
+                "linkedJira": "At most one JIRA issue key may be linked to a Team Support ticket.",
+                "linkedSnow": "Zero or more ServiceNow records (INC/RITM/CHG) may be linked to a Team Support ticket.",
+            },
+        },
+        "tickets": tickets,
+    }
+
+
+def main() -> None:
+    payload = generate(60)
+    OUTPUT.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    print(f"Wrote {payload['count']} tickets to {OUTPUT}")
+
+
+if __name__ == "__main__":
+    main()
