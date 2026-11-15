@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SEED = 42
-OUTPUT = Path(__file__).with_name("team-support-tickets.json")
+OUTPUT_DIR = Path(__file__).parent
 
 CONSULTANTS = [
     "Gaurav Singh",
@@ -837,8 +837,10 @@ def generate(n: int = 60) -> dict:
 
 def main() -> None:
     payload = generate(60)
-    OUTPUT.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    print(f"Wrote {payload['count']} tickets to {OUTPUT}")
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    output_file = OUTPUT_DIR / f"team-support-tickets_{timestamp}.json"
+    output_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    print(f"Wrote {payload['count']} tickets to {output_file}")
 
 
 if __name__ == "__main__":
