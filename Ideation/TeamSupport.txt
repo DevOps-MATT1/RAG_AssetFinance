@@ -1,0 +1,154 @@
+Need help to create synthetic data for Team Support ticket system JSON.
+
+FIS® Asset Finance is an integrated, cloud-based digital platform developed by FIS to manage the full lifecycle of auto and equipment finance.  
+The platform supports direct business, dealers and branch networks, and accommodates a range of asset finance products, including loans, leases, hire purchases and vehicle or equipment financing. Fully configurable and parameterized, it lets users design their own processes, checks and controls. Its modern technology framework and client-managed, web-services architecture also simplify future enhancements and integrations. 
+
+- Ticket Number
+- Assigned to Support Consultant Name 
+	- Gaurav Singh
+	- Sumit Pandey
+	- Vijay Kumar
+	- Abby Lee 
+	- Christy Martin
+	- Amita Nangia
+	- Patrick Lamen
+	- Matthew Fisher
+	
+- Group
+	- AF - Support Team
+	- AF - Development Team
+	- AF - AMS
+	- AF - Change Request Team
+	- AF - Professional Services
+	
+- Status of Ticket can be changes between:
+	- Assigned to Support Queue
+	- Additional Information requested for the client
+	- In Progress - Support Investigation
+	- In Progress
+	- Script Requested
+	- In Progress - Script Development
+	- Script Ready for Release
+	- RCA Requested
+	- RCA In Progress
+	- RCA Completed
+	- Client to confirm if issue is resolved
+	- Closed
+	- Support Closed - Client to Test
+	
+- Severity 
+	- 4 - Low
+	- 3 - Medium
+	- 2 - High
+	- 1 - Critical
+	
+- Component
+	- Accounting
+	- Cash Management
+	- Collections
+	- Contract End of Life
+	- Contract Servicing
+	- Party
+	- Pricing
+	
+- Client Name
+	- CNH Industries
+	- TLT
+	- Nissan
+	- BMW US
+	- Canadian Bank
+	- ICICI BANK 
+	- HDFC Thailand
+	- ANZ
+	- Scania Europe
+	
+- Linked JIRA ( only JIRA can be added to Team Support Ticket)
+
+- Linked SNOW ( multiple JIRA can be added to Team Support Ticket)
+
+- Hosted = YES/NO  ( Create only SNOW if its hosted )
+
+- "statusHistory": [
+        {
+          "at": "2026-10-29T23:25:00Z",
+          "fromStatus": null,
+          "toStatus": "Assigned to Support Queue",
+          "changedBy": "System",
+          "comment": "Ticket created and assigned to support queue."
+        }
+
+StatusHistory should also include:
+	- Invetsigation notes: (example)
+		1. Application Error
+			• Reviewed application logs for the reported timeframe.
+			• Identified multiple exceptions related to request processing.
+			• Verified database connectivity and confirmed successful connections.
+			• No infrastructure-level issues observed.
+			• Issue appears to originate from application processing logic.
+			• Additional log analysis is required to identify the exact failure point.
+		Next Action:
+			• Engage application development team for further analysis.
+
+		2. Database Performance Issue
+			• Reviewed database health and server status.
+			• Database is online and accessible.
+			• Executed the affected query and reproduced the issue.
+			• Execution plan indicates a high-cost table scan.
+			• No database corruption detected.
+			• Performance degradation may be related to indexing or data volume.
+			
+		Next Action:
+			• Review indexing strategy and query optimization options.
+
+		3. Network Connectivity Issue
+			• Verified application availability from the source server.
+			• Tested connectivity to the target endpoint.
+			• DNS resolution completed successfully.
+			• Communication to the destination endpoint is failing.
+			• Local application services are operational.
+			• Issue may be related to firewall, proxy, or network restrictions.
+
+		Next Action:
+			• Coordinate with the network team to validate access paths and ports.
+			
+		4. Issue Not Reproducible
+			• Reviewed the reported issue details.
+			• Attempted to reproduce the issue using the provided workflow.
+			• Functionality is currently operating as expected.
+			• No relevant errors identified in logs during testing.
+			• Dependent services are available and healthy.
+			• The issue appears to be intermittent.
+
+		Next Action:
+			• Continue monitoring and request additional logs if the issue recurs.
+			
+		5. Root Cause Identified
+			• Reviewed application and database logs.
+			• Identified duplicate key violation during transaction processing.
+			• Verified that a record with the same key already exists.
+			• Failure is occurring due to application validation logic.
+			• Database availability and performance are normal.
+
+		Root Cause:
+			• Duplicate record insertion attempt.
+
+		Next Action:
+			• Development team to review validation and duplicate handling logic.
+			
+		So Investigation notes may include:
+			- Log Findings
+			- Database Findings
+			- Network/Infrastructure 
+			- Action taken
+			- Next Action
+			- Root Cause/Probable Cause
+			- Current Status
+			- Inverstigtion performed
+
+
+	- Tags:
+		- Public Tag: It means the communication is shared to the client
+		- Post Tag: Internal Communication
+		
+- If the ticket status:[ Client to confirm if issue is resolved, Closed, Support Closed - Client to Test,Script Ready for Release, Script Ready for Release ]
+	Add a 'Solution' node where solution has been explained for the issue

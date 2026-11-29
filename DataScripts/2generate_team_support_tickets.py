@@ -57,17 +57,26 @@ COMPONENTS = [
     "Pricing",
 ]
 
-CLIENTS = [
+HOSTED_CLIENTS = [
     "CNH Industries",
-    "TLT",
-    "Nissan",
-    "BMW US",
+    "Toyota Leasing",
+    "Nissan Asset Management",
+    "BMW Group Financial Services",
     "Canadian Bank",
     "ICICI BANK",
-    "HDFC Thailand",
-    "ANZ",
-    "Scania Europe",
 ]
+
+NON_HOSTED_CLIENTS = [
+    "HDFC Thailand",
+    "Australia and New Zealand Banking Group Limited",
+    "Scania Europe",
+    "Angle Finance",
+    "GMF Finance",
+    "J P Financial Services",
+]
+
+CLIENTS = HOSTED_CLIENTS + NON_HOSTED_CLIENTS
+HOSTED_OPTIONS = ["YES", "NO"]
 
 PRODUCTS = [
     "loan",
@@ -179,9 +188,11 @@ def jira_key(rng: random.Random, status: str, group: str) -> str | None:
     return None
 
 
-def snow_incidents(rng: random.Random, client: str) -> list[dict]:
-    """Multiple ServiceNow records can be linked to one Team Support ticket."""
-    count = rng.choices([0, 1, 2, 3], weights=[8, 45, 32, 15])[0]
+def snow_incidents(rng: random.Random, client: str, hosted: str) -> list[dict]:
+    """ServiceNow records are linked only when Hosted is YES."""
+    if hosted != "YES":
+        return []
+    count = rng.choices([1, 2, 3], weights=[50, 35, 15])[0]
     records = []
     used = set()
     for _ in range(count):
@@ -693,7 +704,8 @@ def generate(n: int = 60) -> dict:
     for seq in range(1, n + 1):
         status = rng.choices(STATUSES, weights=status_weights, k=1)[0]
         component = rng.choice(COMPONENTS)
-        client = rng.choice(CLIENTS)
+        hosted = rng.choice(HOSTED_OPTIONS)
+        client = rng.choice(HOSTED_CLIENTS if hosted == "YES" else NON_HOSTED_CLIENTS)
         product = rng.choice(PRODUCTS)
         assignee = rng.choice(CONSULTANTS)
         group = choose_group(rng, status)
@@ -733,8 +745,9 @@ def generate(n: int = 60) -> dict:
             "severity": severity,
             "component": component,
             "clientName": client,
+            "Hosted": hosted,
             "linkedJira": linked_jira,
-            "linkedSnow": snow_incidents(rng, client),
+            "linkedSnow": snow_incidents(rng, client, hosted),
             "summary": summary,
             "description": (
                 f"Client {client} reported an issue in {component} on the FIS Asset Finance "
@@ -785,6 +798,17 @@ def generate(n: int = 60) -> dict:
         missing_client = first_missing(CLIENTS, "clientName")
         if missing_client:
             ticket["clientName"] = missing_client
+            ticket["Hosted"] = "YES" if missing_client in HOSTED_CLIENTS else "NO"
+            for rec in ticket["linkedSnow"]:
+                rec["client"] = missing_client
+            ticket["linkedSnow"] = snow_incidents(rng, missing_client, ticket["Hosted"])
+            continue
+        missing_hosted = first_missing(HOSTED_OPTIONS, "Hosted")
+        if missing_hosted:
+            ticket["Hosted"] = missing_hosted
+            candidate_clients = HOSTED_CLIENTS if missing_hosted == "YES" else NON_HOSTED_CLIENTS
+            ticket["clientName"] = rng.choice(candidate_clients)
+            ticket["linkedSnow"] = snow_incidents(rng, ticket["clientName"], missing_hosted)
             continue
         missing_component = first_missing(COMPONENTS, "component")
         if missing_component:
@@ -813,6 +837,9 @@ def generate(n: int = 60) -> dict:
             "severities": SEVERITIES,
             "components": COMPONENTS,
             "clients": CLIENTS,
+            "hostedClients": HOSTED_CLIENTS,
+            "nonHostedClients": NON_HOSTED_CLIENTS,
+            "hostedOptions": HOSTED_OPTIONS,
             "tags": TAGS,
             "solutionStatuses": sorted(SOLUTION_STATUSES),
             "investigationNoteFields": [
@@ -828,7 +855,7 @@ def generate(n: int = 60) -> dict:
             ],
             "linkRules": {
                 "linkedJira": "At most one JIRA issue key may be linked to a Team Support ticket.",
-                "linkedSnow": "Zero or more ServiceNow records (INC/RITM/CHG) may be linked to a Team Support ticket.",
+                "linkedSnow": "ServiceNow records (INC/RITM/CHG) are created and linked only when Hosted is YES.",
             },
         },
         "tickets": tickets,

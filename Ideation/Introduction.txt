@@ -1,0 +1,49 @@
+I wanted build a final semester project for my M.Tech, need help in create abstract report. 
+
+Project Details:
+- I wanted to created a Project -  RAG for Asset Finance 
+- Background : The knowledge base of Asset Finance is distrubuted 
+	- Jira 
+		- used by:  Dev Team (read/update/create), PO(read/update/create)
+		- used for: Investigate Defect, update the progress of new development etc
+	- Team Support:
+		
+
+The Contents of the report:
+1.	Broad Area of Work	
+2.	Background	
+3.	Objectives	
+4.	Scope of Work	
+5.	Plan of Work
+
+Sample Plan of Work:
+----------------------------------------------------------------
+|	Phases	|	Start-Date	|	End-Date	|	Work to be done	|
+-----------------------------------------------------------------
+|	Dissertation Outline	|	13 Jan 2019 – 21 Jan 2019	|	Literature Review and prepare Dissertation Outline	|
+|	Design & Development	|	22 Jan 2019 – 15 Feb 2019	|	Design & Development Activity	|
+|	Testing	|	16 Feb 2019 – 13 Mar 2019	|	Software Testing, User Evaluation & Conclusion	|
+|	Dissertation Review	|	14 Mar 2019-25 Mar 2019	|	Submit Dissertation to Supervisor & Additional Examiner for review and feedback	|
+|	Submission	|	26 Mar 2019-30 Mar 2019	|	Final Review and submission of Dissertation	|
+
+	
+6.	Literature References	
+7.	Particulars of the Supervisor and Examiner	
+8.	Remarks of the Supervisor	
+
+
+Supervisor and Additional Examiner Details
+Supervisor's Remarks and Recommendation
+
+Hi Venkat,
+This is Sumit from FIS.
+
+Wish You a very happy Diwali.
+
+Can you please provide me your signature for my diserrtation project.
+
+I have attached my project details
+
+
+
+

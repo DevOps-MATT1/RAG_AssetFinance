@@ -1,0 +1,81 @@
+
+Client Name:
+
+Environment: 
+	- UAT
+	- PROD
+	- STAGING
+	- GOLD
+	
+Activity Time:
+
+SNOW Staus:
+	- New
+	- In Progress
+	- On Hold
+	- Resolved
+	- Closed
+	- Canceled
+
+WorkNotes: (Additional comments added by Assigned Member)
+
+Assigned To: 
+	- Dinesh Rajput
+	- Maria Santo
+	- Jermi Luna
+	- David Joe
+	- Arvind Singh
+	- Jules Jordan
+
+Client Name: 
+	- Canadian Bank
+	- ICICI BANK 
+	- HDFC Thailand
+	- ANZ
+	- Scania Europe
+
+Severity 
+	- 4 - Low
+	- 3 - Medium
+	- 2 - High
+	- 1 - Critical
+	
+SNOW TYPE:
+	 RITM - REQUEST
+	 INC - INCIDENT
+	 CHG - CHANGE REQUEST	
+
+Activity: 
+
+	RITM - REQUEST:
+		1. Restart Asset Finance Services - REQUEST 
+		2. Run SQL Server Script in environment like PROD/UAT/STAGING - REQUEST 
+		3. Deploy Asset Finance new version like 2026.5, 2026.7, 2026.10, etc on environment like PROD/UAT/STAGING - REQUEST
+		4. Request to provide access user for SQL Server - REQUEST
+		5. Request to share latest Bankupload XML File - REQUEST
+		6. Request to refresh UAT DB with PROD DB backup - REQUEST
+		7. Request to provide application/Server/Database log - REQUEST
+
+	INC - INCIDENT:
+		1. Asset Finance Services Down - INCIDENT
+		2. Asset Finance running slow - INCIDENT
+		3. EOM/EOD process failed or cannot complete - INCIDENT
+		4. User unable to Access or Login Asset Finance - INCIDENT
+		5. An Asset Finance REST API is returing 500 Internal Server Error - INCIDENT
+		6. A required Production UUS application pool has stopped - INCIDENT
+		7. Users receiving database connection error - INCIDENT
+		8. RABBITMQ Service stopped, causing message-processing failure - INCIDENT
+
+	CHANGE REQUEST:
+		1. Request for certificate renewal  - CHANGE REQUEST
+		2. Request for configuration change in AppSetting.xml or Web.config file - CHANGE REQUEST
+		3. Windows Patch updates - CHANGE REQUEST
+		4. SQL Server Patch updates - CHANGE REQUEST
+		5. Request to renew RABBITMQ certificate - CHANGE REQUEST
+		6. Request to renew SSL certificate - CHANGE REQUEST
+		7. IIS configuration change - CHANGE REQUEST
+		8. Azure VM configuration change like incease disk space or RAM - CHANGE REQUEST
+		9. Load Balancer/ Firewall rule change - CHANGE REQUEST
+		10. Environment Variable change - CHANGE REQUEST
+
+
