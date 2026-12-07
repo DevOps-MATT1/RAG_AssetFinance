@@ -1,5 +1,9 @@
 
-Client Name:
+Need help to create synthetic data for SNOW ticket system JSON.
+
+FIS® Asset Finance is an integrated, cloud-based digital platform developed by FIS to manage the full lifecycle of auto and equipment finance.  
+The platform supports direct business, dealers and branch networks, and accommodates a range of asset finance products, including loans, leases, hire purchases and vehicle or equipment financing. Fully configurable and parameterized, it lets users design their own processes, checks and controls. Its modern technology framework and client-managed, web-services architecture also simplify future enhancements and integrations. 
+
 
 Environment: 
 	- UAT
@@ -29,7 +33,7 @@ Assigned To:
 
 Client Name: 
 	- Canadian Bank
-	- ICICI BANK 
+	- ICICI BANK 4
 	- HDFC Thailand
 	- ANZ
 	- Scania Europe
@@ -77,5 +81,9 @@ Activity:
 		8. Azure VM configuration change like incease disk space or RAM - CHANGE REQUEST
 		9. Load Balancer/ Firewall rule change - CHANGE REQUEST
 		10. Environment Variable change - CHANGE REQUEST
+
+- The script needed to be generate in .\Documentation\SNOW
+
+- When the script run it should generate the JSON file file with date time
 
 

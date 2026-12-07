@@ -152,3 +152,5 @@ StatusHistory should also include:
 		
 - If the ticket status:[ Client to confirm if issue is resolved, Closed, Support Closed - Client to Test,Script Ready for Release, Script Ready for Release ]
 	Add a 'Solution' node where solution has been explained for the issue
+
+- The script needed to be generate in .\Documentation\Team Support

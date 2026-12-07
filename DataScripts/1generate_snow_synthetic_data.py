@@ -9,6 +9,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+OUTPUT_DIR = Path(__file__).resolve().parent.parent / "Documentation" / "SNOW"
+
 
 ENVIRONMENTS = ["UAT", "PROD", "STAGING", "GOLD"]
 STATUSES = ["New", "In Progress", "On Hold", "Resolved", "Closed", "Canceled"]
@@ -163,8 +165,8 @@ def main() -> None:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path(__file__).parent / "snow-synthetic-data.json",
-        help="output JSON path (default: snow-synthetic-data.json beside this script)",
+        default=None,
+        help="output JSON path (default: Documentation/SNOW/snow-synthetic-data_<YYYY-MM-DD_HH-MM-SS>.json)",
     )
     args = parser.parse_args()
 
@@ -173,9 +175,11 @@ def main() -> None:
     except ValueError as error:
         parser.error(str(error))
 
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    print(f"Wrote {payload['count']} records to {args.output}")
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    output_file = args.output or (OUTPUT_DIR / f"snow-synthetic-data_{timestamp}.json")
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+    output_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    print(f"Wrote {payload['count']} records to {output_file}")
 
 
 if __name__ == "__main__":
