@@ -1,0 +1,21 @@
+2026-12-07 22:41:11 | INFO     | ========================================================================
+2026-12-07 22:41:11 | INFO     | Synthetic Data Correlation Pipeline | Run ID: 2026-12-07_22-41-11
+2026-12-07 22:41:11 | INFO     | Parameters | snow_count=100 | jira_count=100 | ts_count=60 | seed=42
+2026-12-07 22:41:11 | INFO     | Log file: C:\D Drive\Study Material\M.Tech\SEM 4\RAG_AssetFinance\Documentation\logs\pipeline_2026-12-07_22-41-11.log
+2026-12-07 22:41:11 | INFO     | ========================================================================
+2026-12-07 22:41:11 | INFO     | START | Stage 1/4: Generate ServiceNow (SNOW) Synthetic Data
+2026-12-07 22:41:11 | INFO     |   [stdout] Wrote 100 records to C:\D Drive\Study Material\M.Tech\SEM 4\RAG_AssetFinance\Documentation\SNOW\snow-synthetic-data_2026-12-07_22-41-11.json
+2026-12-07 22:41:11 | INFO     | SUCCESS | Stage 1/4: Generate ServiceNow (SNOW) Synthetic Data | Completed in 0.258s
+2026-12-07 22:41:11 | INFO     | START | Stage 2/4: Generate JIRA Synthetic Data (Correlated with SNOW)
+2026-12-07 22:41:12 | INFO     |   [stdout] Wrote 100 JIRA tickets to C:\D Drive\Study Material\M.Tech\SEM 4\RAG_AssetFinance\Documentation\JIRA\jira-synthetic-data_2026-12-07_22-41-11.xml
+2026-12-07 22:41:12 | INFO     | SUCCESS | Stage 2/4: Generate JIRA Synthetic Data (Correlated with SNOW) | Completed in 0.425s
+2026-12-07 22:41:12 | INFO     | START | Stage 3/4: Generate Team Support Tickets (Correlated with SNOW & JIRA)
+2026-12-07 22:41:12 | INFO     |   [stdout] Wrote 60 tickets to C:\D Drive\Study Material\M.Tech\SEM 4\RAG_AssetFinance\Documentation\Team Support\team-support-tickets_2026-12-07_22-41-11.json
+2026-12-07 22:41:12 | INFO     | SUCCESS | Stage 3/4: Generate Team Support Tickets (Correlated with SNOW & JIRA) | Completed in 0.342s
+2026-12-07 22:41:12 | INFO     | START | Stage 4/4: Sync Bidirectional Team Support Links into JIRA XML
+2026-12-07 22:41:12 | INFO     |   [stdout] Synced Team Support links on 31 JIRA tickets in C:\D Drive\Study Material\M.Tech\SEM 4\RAG_AssetFinance\Documentation\JIRA\jira-synthetic-data_2026-12-07_22-41-11.xml
+2026-12-07 22:41:12 | INFO     | SUCCESS | Stage 4/4: Sync Bidirectional Team Support Links into JIRA XML | Completed in 0.330s
+2026-12-07 22:41:12 | INFO     | START | Cross-System Referential Integrity & Consistency Validation
+2026-12-07 22:41:13 | INFO     | SUCCESS | Validation PASSED | SNOW=100, JIRA=100, TS=60 | TS<->SNOW=40, TS<->JIRA=31, JIRA<->SNOW=29, 3-Way=7
+2026-12-07 22:41:13 | INFO     | Manifest written to: C:\D Drive\Study Material\M.Tech\SEM 4\RAG_AssetFinance\Documentation\correlation-manifest_2026-12-07_22-41-11.json
+2026-12-07 22:41:13 | INFO     | PIPELINE COMPLETED SUCCESSFULLY in 1.450s

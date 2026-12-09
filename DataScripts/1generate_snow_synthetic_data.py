@@ -96,7 +96,11 @@ def isoformat(value: datetime) -> str:
     return value.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def generate_records(count: int, seed: int) -> list[dict[str, Any]]:
+def generate_records(
+    count: int,
+    seed: int,
+    extra_clients: list[str] | None = None,
+) -> list[dict[str, Any]]:
     """Create seeded records with activity timestamps relative to the current time."""
     if count < 1:
         raise ValueError("count must be at least 1")
@@ -105,9 +109,19 @@ def generate_records(count: int, seed: int) -> list[dict[str, Any]]:
     now = datetime.now(timezone.utc).replace(microsecond=0)
     records = []
 
+    active_clients = list(dict.fromkeys(CLIENTS + extra_clients)) if extra_clients else CLIENTS
+    planned_clients: list[str] | None = None
+    if extra_clients:
+        planned_clients = []
+        while len(planned_clients) < count:
+            batch = list(active_clients)
+            rng.shuffle(batch)
+            planned_clients.extend(batch)
+        planned_clients = planned_clients[:count]
+
     for sequence in range(1, count + 1):
         record_type = rng.choice(list(ACTIVITIES))
-        client = rng.choice(CLIENTS)
+        client = planned_clients[sequence - 1] if planned_clients is not None else rng.choice(CLIENTS)
         environment = rng.choice(ENVIRONMENTS)
         activity = rng.choice(ACTIVITIES[record_type])
         activity_time = now - timedelta(
@@ -136,8 +150,13 @@ def generate_records(count: int, seed: int) -> list[dict[str, Any]]:
     return records
 
 
-def generate_payload(count: int, seed: int) -> dict[str, Any]:
-    records = generate_records(count, seed)
+def generate_payload(
+    count: int,
+    seed: int,
+    extra_clients: list[str] | None = None,
+) -> dict[str, Any]:
+    active_clients = list(dict.fromkeys(CLIENTS + extra_clients)) if extra_clients else CLIENTS
+    records = generate_records(count, seed, extra_clients=extra_clients)
     return {
         "system": "ServiceNow",
         "domain": "FIS Asset Finance",
@@ -148,7 +167,7 @@ def generate_payload(count: int, seed: int) -> dict[str, Any]:
             "environments": ENVIRONMENTS,
             "statuses": STATUSES,
             "assignees": ASSIGNEES,
-            "clients": CLIENTS,
+            "clients": active_clients,
             "severities": SEVERITIES,
             "types": list(ACTIVITIES),
         },
@@ -168,10 +187,22 @@ def main() -> None:
         default=None,
         help="output JSON path (default: Documentation/SNOW/snow-synthetic-data_<YYYY-MM-DD_HH-MM-SS>.json)",
     )
+    parser.add_argument(
+        "--extra-clients",
+        type=str,
+        default=None,
+        help="comma-separated additional client names for cross-system correlation",
+    )
     args = parser.parse_args()
 
+    extra_clients = (
+        [c.strip() for c in args.extra_clients.split(",") if c.strip()]
+        if args.extra_clients
+        else None
+    )
+
     try:
-        payload = generate_payload(args.count, args.seed)
+        payload = generate_payload(args.count, args.seed, extra_clients=extra_clients)
     except ValueError as error:
         parser.error(str(error))
 
