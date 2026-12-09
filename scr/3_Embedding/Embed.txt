@@ -1,0 +1,14 @@
+## RAG project. (Step 3 - Embedding)
+
+Create Chunking python script in: scr\3_Embedding\Embedding.py
+
+Embedding.py : Should implement text Embedding logic
+
+1. Ingestion Data has been already done in : scr\1_Ingestion\loader.py
+2. Chunking done in : scr\2_Chunking\Chunker.py
+3. The output chunker.py is : scr\2_Chunking\output\chunks_*.jsonl 
+4. Now we need to Embedding
+5. Use model: Qwen/Qwen3-Embedding-4B  
+6. Output vectors should save in "C:\D Drive\Study Material\M.Tech\SEM 4\RAG_AssetFinance\scr\Data\vector_embeddings.jsonl"put 
+7. API key for hugging face stored in file .env 
+8. Once script run create log file. Mentioning Date, Chunk ID, and chunk text,  Embedding dimension and  taken for each chunk. 
