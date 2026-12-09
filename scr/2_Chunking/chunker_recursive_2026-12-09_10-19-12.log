@@ -1,0 +1,150 @@
+10:19:12 | INFO    | Log file: C:\D Drive\Study Material\M.Tech\SEM 4\RAG_AssetFinance\scr\2_Chunking\chunker_recursive_2026-12-09_10-19-12.log
+10:19:12 | INFO    | Loading documents via scr/1_Ingestion/loader.py from C:\D Drive\Study Material\M.Tech\SEM 4\RAG_AssetFinance\Documentation
+10:19:12 | INFO    | Confluence: loaded 38 pages from FIS Asset Finance 2026.10.0 API Overview (.NET 10).pdf
+10:19:12 | INFO    | Confluence: loaded 14 pages from FIS Asset Finance 2026.10.0 BLD Guidelines (.NET 10).pdf
+10:19:12 | INFO    | Confluence: loaded 28 pages from FIS Asset Finance 2026.10.0 Customisation Guide (.NET 10).pdf
+10:19:12 | INFO    | Confluence: loaded 189 pages from FIS Asset Finance 2026.10.0 Installation and Configuration Guide (.NET 10).pdf
+10:19:12 | INFO    | Confluence: loaded 20 pages from FIS Asset Finance 2026.10.0 Internal Event Messaging Integration Guide.pdf
+10:19:12 | INFO    | Confluence: loaded 15 pages from FIS Asset Finance 2026.10.0 Migration Guidelines.pdf
+10:19:12 | INFO    | Confluence: loaded 37 pages from FIS Asset Finance 2026.10.0 Plugin Developer Guide (.NET 10).pdf
+10:19:12 | INFO    | Confluence: loaded 17 pages from FIS Asset Finance 2026.10.0 Web Services Guide (.NET 10).pdf
+10:19:13 | INFO    | Confluence: loaded 235 pages from FIS Asset Finance 2026.10.0 XML API Guide (.NET 10).pdf
+10:19:13 | INFO    | Confluence: loaded 118 pages from OracleDatabaseNotesForProfessionals.pdf
+10:19:13 | INFO    | JIRA: loaded 100 issues from jira-synthetic-data_2026-12-07_22-41-11.xml
+10:19:13 | INFO    | SNOW: loaded 100 records from snow-synthetic-data_2026-12-07_22-41-11.json
+10:19:13 | INFO    | Sharepoint: loaded 3 pages from 3524553_Business Primer Paper_Digital Portals_Asset Finance.pdf
+10:19:13 | INFO    | Sharepoint: loaded 7 pages from 3525817_Digitize For Success in Asset Finance.pdf
+10:19:13 | INFO    | Sharepoint: loaded 5 pages from 3908185_AssetFinance_Brochure-2025.pdf
+10:19:13 | INFO    | Sharepoint: loaded 2 pages from 4086884 Product Sheet FIS Invoice manager 2025.pdf
+10:19:13 | INFO    | Sharepoint: loaded 6 pages from A Single Platform for Asset Finance Brochure.pdf
+10:19:13 | INFO    | Sharepoint: loaded 2 pages from Banking_Asset Finance_Product Sheet.pdf
+10:19:13 | INFO    | Sharepoint: loaded 2 pages from Driving Automation And Seamless Integration Across Asset Finance.pdf
+10:19:13 | INFO    | Sharepoint: loaded text file Links.txt
+10:19:13 | INFO    | TeamSupport: skipped 1 older snapshot(s): team-support-tickets_2026-12-07_22-31-41.json
+10:19:13 | INFO    | TeamSupport: loaded 60 tickets from team-support-tickets_2026-12-07_22-41-11.json
+10:19:13 | INFO    | Starting chunking (recursive, unit=chars) on 999 documents
+10:19:13 | INFO    | Confluence: 711 docs -> 1791 chunks (atomic: 133, avg 241.1 tokens, max 452 tokens)
+10:19:13 | INFO    | JIRA: 100 docs -> 419 chunks (atomic: 0, avg 212.6 tokens, max 314 tokens)
+10:19:13 | INFO    | SNOW: 100 docs -> 100 chunks (atomic: 100, avg 105.2 tokens, max 115 tokens)
+10:19:13 | INFO    | Sharepoint: 28 docs -> 66 chunks (atomic: 5, avg 190.5 tokens, max 259 tokens)
+10:19:13 | INFO    | TeamSupport: 60 docs -> 332 chunks (atomic: 0, avg 224.8 tokens, max 283 tokens)
+10:19:13 | INFO    | Saved 2708 chunks to C:\D Drive\Study Material\M.Tech\SEM 4\RAG_AssetFinance\scr\2_Chunking\output\chunks_recursive.jsonl
+
+=== Chunking Summary ===
+{
+  "strategy": "recursive",
+  "unit": "chars",
+  "tokenizer": "heuristic",
+  "config": {
+    "chunk_size": 1200,
+    "chunk_overlap": 200,
+    "prepend_context_header": true,
+    "clean_text": true
+  },
+  "total_documents_in": 999,
+  "total_chunks_out": 2708,
+  "total_parent_chunks": 0,
+  "total_child_chunks": 0,
+  "indexable_chunks": 2708,
+  "indexable_char_stats": {
+    "min": 17,
+    "avg": 951.2,
+    "p90": 1189,
+    "max": 1200
+  },
+  "indexable_token_stats": {
+    "min": 4,
+    "avg": 228.4,
+    "p90": 305,
+    "max": 452,
+    "over_512_tokens": 0
+  },
+  "total_elapsed_seconds": 0.135,
+  "sources": {
+    "Confluence": {
+      "source": "Confluence",
+      "documents_in": 711,
+      "documents_atomic": 133,
+      "chunks_out": 1791,
+      "parent_chunks": 0,
+      "child_chunks": 0,
+      "min_chars": 17,
+      "avg_chars": 985.6,
+      "p90_chars": 1193,
+      "max_chars": 1200,
+      "avg_tokens": 241.1,
+      "p90_tokens": 321,
+      "max_tokens": 452,
+      "over_512_tokens": 0,
+      "elapsed_seconds": 0.103
+    },
+    "JIRA": {
+      "source": "JIRA",
+      "documents_in": 100,
+      "documents_atomic": 0,
+      "chunks_out": 419,
+      "parent_chunks": 0,
+      "child_chunks": 0,
+      "min_chars": 240,
+      "avg_chars": 890.6,
+      "p90_chars": 1140,
+      "max_chars": 1200,
+      "avg_tokens": 212.6,
+      "p90_tokens": 288,
+      "max_tokens": 314,
+      "over_512_tokens": 0,
+      "elapsed_seconds": 0.0133
+    },
+    "SNOW": {
+      "source": "SNOW",
+      "documents_in": 100,
+      "documents_atomic": 100,
+      "chunks_out": 100,
+      "parent_chunks": 0,
+      "child_chunks": 0,
+      "min_chars": 387,
+      "avg_chars": 454.8,
+      "p90_chars": 485,
+      "max_chars": 499,
+      "avg_tokens": 105.2,
+      "p90_tokens": 111,
+      "max_tokens": 115,
+      "over_512_tokens": 0,
+      "elapsed_seconds": 0.0018
+    },
+    "Sharepoint": {
+      "source": "Sharepoint",
+      "documents_in": 28,
+      "documents_atomic": 5,
+      "chunks_out": 66,
+      "parent_chunks": 0,
+      "child_chunks": 0,
+      "min_chars": 17,
+      "avg_chars": 936.4,
+      "p90_chars": 1197,
+      "max_chars": 1200,
+      "avg_tokens": 190.5,
+      "p90_tokens": 244,
+      "max_tokens": 259,
+      "over_512_tokens": 0,
+      "elapsed_seconds": 0.0032
+    },
+    "TeamSupport": {
+      "source": "TeamSupport",
+      "documents_in": 60,
+      "documents_atomic": 0,
+      "chunks_out": 332,
+      "parent_chunks": 0,
+      "child_chunks": 0,
+      "min_chars": 302,
+      "avg_chars": 994.6,
+      "p90_chars": 1173,
+      "max_chars": 1200,
+      "avg_tokens": 224.8,
+      "p90_tokens": 270,
+      "max_tokens": 283,
+      "over_512_tokens": 0,
+      "elapsed_seconds": 0.0128
+    }
+  }
+}

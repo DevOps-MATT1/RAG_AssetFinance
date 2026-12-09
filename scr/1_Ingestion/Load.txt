@@ -1,0 +1,14 @@
+## RAG project. (Step 1 - Ingestion)
+
+Create a Load Data ingestion python script in scr\Ingestion\loader.py
+
+- Data path:
+    - C:\D Drive\Study Material\M.Tech\SEM 4\RAG_AssetFinance\Documentation\Confluence
+    - C:\D Drive\Study Material\M.Tech\SEM 4\RAG_AssetFinance\Documentation\JIRA
+    - C:\D Drive\Study Material\M.Tech\SEM 4\RAG_AssetFinance\Documentation\SNOW
+    - C:\D Drive\Study Material\M.Tech\SEM 4\RAG_AssetFinance\Documentation\Sharepoint
+    - C:\D Drive\Study Material\M.Tech\SEM 4\RAG_AssetFinance\Documentation\TeamSupport
+
+Note:
+Whatever logs is being displayed on terminal. Same needed to ve capture in the log file inside path: scr\Ingestion.
+Always create a new log file whenever the script is execute amend log file name with datetime
