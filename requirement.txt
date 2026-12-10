@@ -1,5 +1,6 @@
 # FIS Asset Finance RAG Pipeline - Python Dependencies
 # Install with: pip install -r requirement.txt
+# Activate: .\.venv\Scripts\Activate.ps1
 
 # Step 1: Ingestion (PDF extraction)
 pymupdf==2.2               # Fast PDF text & metadata extraction in scr/1_Ingestion/loader.py (Confluence & SharePoint PDFs)

@@ -1,0 +1,397 @@
+================================================================================
+STEP-BY-STEP GUIDE: HOW hybrid_retriever.py WORKS
+Project: FIS Asset Finance RAG Pipeline (Step 5 - Hybrid Retrieval & Citations)
+Script : scr/5__Retrieval/hybrid_retriever.py
+================================================================================
+
+
+1. WHERE hybrid_retriever.py FITS IN THE RAG PIPELINE
+--------------------------------------------------------------------------------
+Offline Indexing Pipeline (Already Built):
+  Step 1 (scr/1_Ingestion/loader.py)     -> Extracts raw text & metadata
+  Step 2 (scr/2_Chunking/Chunker.py)     -> Builds Parent + Child chunks
+  Step 3 (scr/3_Embedding/Embedding.py)  -> Embeds Child chunks with BAAI/bge-large-en-v1.5
+  Step 4 (scr/4_VectorDB/Vector_Store.py)-> Saves FAISS index + metadata + parent_docstore.jsonl
+
+Online Query & Answer Pipeline:
+  --> Step 5 (scr/5__Retrieval/hybrid_retriever.py)  [THIS SCRIPT]
+        * Inputs : User query + persisted VectorDB (scr/4_VectorDB/VectorDB/)
+        * Outputs: Top-K Ranked Passages (child text + expanded parent text + citations)
+  Step 6 (scr/6_Reranker/reranker.py)    -> Cross-encoder reranks Top-20 child chunks -> Top-5
+  Step 7 (scr/7_Generation/llm_service.py)-> Grounded LLM answer using parent_content + citations
+  Step 8 (scr/8_Pipeline/rag_pipeline.py)-> End-to-end orchestration & chat loop
+
+
+2. HIGH-LEVEL EXECUTION FLOW (ASCII DIAGRAM)
+--------------------------------------------------------------------------------
+                           User Query (e.g., "CORS and JWT" or "AF-TST-000001")
+                                              |
+                        +---------------------+---------------------+
+                        |                                           |
+                        v                                           v
+         [CHANNEL A: DENSE SEMANTIC]                 [CHANNEL B: SPARSE LEXICAL]
+         1. Prepend BGE query prefix                 1. Vocabulary-aware tokenization
+         2. Encode via local ONNX BGE                   (exact IDs kept verbatim)
+         3. Search FAISS (cosine IP)                 2. Score via Okapi BM25
+            with metadata filters                       with identical filters
+         4. Top-N dense candidates                   3. Top-N sparse candidates
+                        |                                           |
+                        +---------------------+---------------------+
+                                              |
+                                              v
+                             [SCORE FUSION: RRF (Default)]
+                  score(d) = w_dense/(k + r_dense) + w_sparse/(k + r_sparse)
+                                              |
+                                              v
+                       [PARENT-CHILD EXPANSION & DEDUPLICATION]
+                  Look up chunk.parent_id in parent_docstore.jsonl
+                  Keep BOTH child content (for Step 6) & parent_content (for Step 7)
+                  Optionally merge sibling children sharing the same parent_id
+                                              |
+                                              v
+                       [SOURCE-AWARE CITATION CONSTRUCTION]
+                  Format [1], [2], ... labels for Confluence / Sharepoint /
+                  JIRA / SNOW / TeamSupport
+                                              |
+                                              v
+                     RetrievalResponse (passages, citations, latency)
+
+
+================================================================================
+PART A: STARTUP & INITIALIZATION  (HybridRetriever.from_vector_db)
+================================================================================
+
+Step 1: Dynamic Import of Earlier Pipeline Modules
+--------------------------------------------------------------------------------
+Functions: _load_vector_store_module(), _load_embedding_module()
+
+Because folder names like "3_Embedding" and "4_VectorDB" start with digits,
+standard Python imports ("from scr.4_VectorDB import ...") are invalid syntax.
+hybrid_retriever.py resolves PROJECT_ROOT dynamically (two folders up from
+itself) and uses importlib.util to load:
+  - scr/4_VectorDB/Vector_Store.py  (for FAISSVectorStore & HF token helpers)
+  - scr/3_Embedding/Embedding.py    (for TextEmbedder)
+This also means the script still works even if "5__Retrieval" is renamed to
+"5_Retrieval".
+
+
+Step 2: Load the Persisted FAISS Vector Database
+--------------------------------------------------------------------------------
+Call: FAISSVectorStore.load(vector_db_dir)
+
+Reads all Step 4 artifacts from scr/4_VectorDB/VectorDB/:
+  - index_manifest.json   -> Dimension (1024), model name, metric, counts
+  - faiss_index.bin       -> Binary FAISS index (2,734 L2-normalized vectors)
+  - metadata.jsonl        -> 2,734 StoredChunk records (text + metadata)
+  - parent_docstore.jsonl -> 1,069 Parent chunks for hierarchical expansion
+
+
+Step 3: Build (or Reload) the Sparse BM25 Inverted Index
+--------------------------------------------------------------------------------
+Class: BM25Index  |  Method: build_from_chunks(store.chunks_by_vector_id)
+
+Instead of requiring an external package (like rank_bm25), hybrid_retriever.py
+implements a pure-Python inverted-index Okapi BM25 engine directly over the
+exact same 2,734 chunks loaded from FAISS, so dense and sparse indexes are
+always 100% in sync.
+
+How each chunk is indexed:
+  3a. Metadata Enrichment (_build_bm25_document_text):
+      Starts with chunk.content, then appends any key metadata identifiers not
+      already present in the text (e.g., document_title, file_name, issue_key,
+      record_number, ticket_number, contract_reference, client_name, component,
+      code_file_path, linked_jira, linked_snow, linked_team_support).
+      This guarantees exact matches on filenames like
+      "usp_UpdateDelinquencyBuckets.sql" or linked IDs.
+
+  3b. Domain-Aware Tokenization (tokenize_for_bm25):
+      Captures compound enterprise identifiers using regex:
+        - Ticket/Record IDs: AFEP-1001, AF-TST-000001, RITM00000044, CNH-282256
+        - Versions/Files   : 2026.10.0, appsettings.xml, Web.config, .NET
+        - Headers/Routes   : __RequestVerificationToken, X-Frame-Options, /SecurityApi/LogOn
+      At INDEX time, it stores BOTH:
+        1) The exact normalized compound token (e.g., "af-tst-000001", "printjoblimit")
+        2) Its split sub-tokens on '-', '_', '.', '/' and CamelCase boundaries
+           (e.g., "print", "job", "limit" for PrintJobLimit)
+      Common English stopwords (a, the, is, of, ...) are removed while keeping
+      technical and domain terms intact.
+
+  3c. Inverted Index & Lucene Non-Negative IDF:
+      For every term, stores a posting list: term -> [(vector_id, term_freq), ...]
+      Computes Lucene-style non-negative Inverse Document Frequency (IDF):
+
+          IDF(t) = ln( 1 + (N - df(t) + 0.5) / (df(t) + 0.5) )
+
+      Why Lucene IDF instead of classic Robertson-Sparck Jones IDF?
+      Classic IDF turns NEGATIVE when a word appears in >50% of chunks (such as
+      "fis", "asset", or "finance" in this corpus). Adding "1 +" guarantees
+      every matching term contributes a strictly positive score.
+
+  3d. Optional Disk Cache:
+      If --bm25-cache <path.json> is provided, the BM25 index is saved to JSON
+      on first run and reloaded on future runs (rebuilding automatically if
+      the FAISS vector count changes). In memory, building over 2,734 chunks
+      takes only ~0.5 seconds.
+
+
+Step 4: Warm Up the Local ONNX Query Embedder (Optional / Default in CLI)
+--------------------------------------------------------------------------------
+Method: HybridRetriever.warmup()
+
+Lazy-loads Step 3's TextEmbedder (BAAI/bge-large-en-v1.5 via onnxruntime) once
+and keeps the ONNX session in memory. This avoids paying the ~2.5s model load
+cost on every query—subsequent queries run in ~40-60ms end-to-end.
+
+
+================================================================================
+PART B: QUERY EXECUTION  (HybridRetriever.retrieve)
+================================================================================
+
+Step 5: Query Cleanup, Metadata Filters & Candidate Pool Sizing
+--------------------------------------------------------------------------------
+  - Trims whitespace and returns an empty RetrievalResponse if the query is
+    empty or the index has 0 vectors.
+  - Parses metadata filters (e.g., {"source_system": "JIRA"} or
+    {"source_system": ["JIRA", "TeamSupport"], "client_name": "ANZ"}).
+  - Over-fetches candidate pools before fusion so RRF and parent deduplication
+    have enough candidates:
+      * Normal mode           : dense_top_k = max(top_k * 2, 30), sparse_top_k = max(top_k * 2, 30)
+      * deduplicate_parents   : multiplier increases to 3x (since multiple children
+                                collapse into a single parent)
+
+
+Step 6: Channel A — Dense Semantic Search (FAISS)
+--------------------------------------------------------------------------------
+Runs when mode is "hybrid" or "dense":
+
+  6a. Query Formatting (_embed_query):
+      Applies the official BGE v1.5 retrieval query instruction prefix:
+        "Represent this sentence for searching relevant passages: " + query
+      (Document chunks were embedded without this prefix in Step 3; only
+       queries receive it, per BAAI/bge-large-en-v1.5 specification.)
+
+  6b. Query Vector Encoding:
+      Runs the local ONNX model to produce an L2-normalized 1024-dim float32
+      query vector (~40-50ms on CPU).
+
+  6c. FAISS Similarity Search:
+      Calls vector_store.search_vector(query_vector, top_k=eff_dense_k,
+      filters=filters, include_parent=False).
+      Because vectors are L2-normalized and stored in IndexIDMap2(IndexFlatIP),
+      Inner Product equals exact Cosine Similarity.
+      When filters are provided, FAISS uses IDSelectorBatch pre-filtering.
+      Records query_embed_ms and dense_search_ms (~4-5ms).
+
+
+Step 7: Channel B — Sparse Lexical Search (BM25)
+--------------------------------------------------------------------------------
+Runs when mode is "hybrid" or "sparse":
+
+  7a. Vocabulary-Aware Query Tokenization (BM25Index._tokenize_query):
+      Crucial design detail for enterprise IDs!
+      - If a compound query token (like "af-tst-000001", "afep-1001",
+        "appsettings.xml", or "printjoblimit") ALREADY EXISTS verbatim in the
+        BM25 vocabulary, the query keeps ONLY that exact token. It does NOT
+        expand it into generic sub-tokens like "af" and "tst" (which would
+        match 347 unrelated TeamSupport tickets and add noise).
+      - If the exact compound token is NOT in the vocabulary (e.g., typo or
+        unseen phrase), it falls back to sub-token expansion for recall.
+      - Conversely, if a user types spaced words like "print job limit",
+        those match the index-time sub-tokens of "PrintJobLimit".
+
+  7b. Metadata Filtering:
+      Applies _matches_filters() (identical logic to Vector_Store.py) to compute
+      the set of allowed vector_ids before scoring.
+
+  7c. Okapi BM25 Scoring:
+      For each matching chunk d and query term t:
+
+          score(d, q) = SUM [ q_weight * IDF(t) * (tf * (k1 + 1)) /
+                              (tf + k1 * (1 - b + b * (|d| / avgdl))) ]
+
+      Default parameters: k1 = 1.5 (TF saturation), b = 0.75 (length norm).
+      Also tracks matched_terms per chunk for explainability.
+      Sorts by (-score, vector_id) and returns top eff_sparse_k BM25Hits
+      (~1-6ms).
+
+
+Step 8: Score Fusion (Merging Dense + Sparse Rankings)
+--------------------------------------------------------------------------------
+In "hybrid" mode, combines dense_hits and sparse_hits into one ranked list
+and computes overlap_count (how many chunks appeared in BOTH channels).
+
+  Option 1: Reciprocal Rank Fusion — "rrf" (Default, Recommended)
+    Function: reciprocal_rank_fusion()
+    Formula :
+        RRF(d) = (dense_weight / (rrf_k + rank_dense))
+               + (sparse_weight / (rrf_k + rank_sparse))
+
+    Defaults: rrf_k = 60, dense_weight = 0.5, sparse_weight = 0.5.
+    * If a chunk only appeared in dense, its sparse term is 0 (and vice versa).
+    * Why RRF works so well: FAISS cosine scores live in [0, 1] while BM25
+      scores are unbounded (e.g., 5 to 60). RRF uses RANKS rather than raw
+      scores, making it scale-invariant and naturally boosting chunks agreed
+      upon by both semantic and keyword search.
+
+  Option 2: Weighted Min-Max Score Fusion — "weighted_sum"
+    Function: weighted_score_fusion()
+    Normalizes dense scores to [0, 1] and sparse scores to [0, 1] independently,
+    then computes: w_d * norm_dense + w_s * norm_sparse.
+
+  Ablation Modes:
+    * mode="dense"  -> Uses FAISS cosine scores directly (no BM25).
+    * mode="sparse" -> Uses BM25 scores directly (no FAISS / no ONNX load).
+
+  Tie-Breaking Order:
+    1) Higher fused_score
+    2) Appeared in both channels (len(retrieval_sources) == 2 over 1)
+    3) Higher dense_score
+    4) Higher sparse_score
+    5) Lower vector_id (deterministic)
+
+
+Step 9: Hierarchical Parent-Child Expansion & Optional Deduplication
+--------------------------------------------------------------------------------
+Iterates through the fused candidates in rank order:
+
+  9a. Optional Parent Deduplication (deduplicate_parents=True):
+      If multiple child chunks from the same parent_id rank highly (e.g., 3
+      child slices of the same PDF page or JIRA ticket), only the highest-ranked
+      child creates a RetrievedPassage. Subsequent sibling children are merged
+      into it:
+        - Their chunk_ids are appended to matched_child_ids
+        - Their retrieval_sources and matched_terms are unioned
+      This prevents repeating the same parent text multiple times in the LLM
+      context window.
+
+      Tip:
+        * Keep deduplicate_parents=False (default) when feeding Step 6 reranker
+          so the cross-encoder can judge each compact child chunk individually.
+        * Use deduplicate_parents=True when sending passages directly to an LLM.
+
+  9b. Parent Expansion (include_parent=True, default):
+      Looks up vector_store.get_parent(chunk.parent_id) from
+      parent_docstore.jsonl and attaches:
+        - content        -> Compact child chunk (~300 tokens, safe for Step 6
+                            BAAI/bge-reranker's 512-token input limit)
+        - parent_content -> Full parent page/section (~700-1000 tokens, ideal
+                            for Step 7 LLM grounded answer generation)
+        - parent_metadata-> Metadata of the parent record
+
+
+Step 10: Source-Aware Citation Construction
+--------------------------------------------------------------------------------
+Function: build_citation(rank, chunk)
+
+Creates a structured Citation object with citation_id ("[1]", "[2]", ...),
+chunk_id, doc_id, parent_id, excerpt, and a human-readable display_label
+formatted per enterprise source:
+
+  - Confluence / Sharepoint:
+      "Confluence | FIS Asset Finance API Overview (.NET 10) | p. 11/38 | v2026.10.0"
+  - JIRA:
+      "JIRA | AFEP-1001 (Epic | Resolved | Collections | Client: CNH Industries | Env: Production)"
+  - SNOW:
+      "SNOW | RITM00000044 (RITM | On Hold | 1 - Critical | Client: CNH Industries | Env: Production)"
+  - TeamSupport:
+      "TeamSupport | AF-TST-000001 (RCA Requested | 2 - High | Collections | Client: ... | Env: SIT)"
+
+
+Step 11: Output Packaging, Telemetry & Downstream Helpers
+--------------------------------------------------------------------------------
+Returns a RetrievalResponse containing:
+  - passages        : list[RetrievedPassage] (with dense/sparse ranks & scores,
+                      matched_terms, content, parent_content, citation)
+  - latency         : RetrievalLatency breakdown in milliseconds
+                      (query_embed_ms, dense_search_ms, sparse_search_ms,
+                       fusion_ms, parent_expand_ms, total_ms)
+  - overlap_count   : Number of candidates found by BOTH FAISS and BM25
+
+Helper methods ready for Steps 6-8:
+  - response.citations()                    -> list[Citation]
+  - response.format_context_for_llm(...)    -> Prompt-ready cited context blocks
+  - response.to_langchain_documents(...)    -> list[langchain_core.documents.Document]
+  - retriever.as_langchain_retriever(...)   -> LangChain BaseRetriever adapter
+  - response.to_dict(...)                   -> JSON-serializable dictionary
+
+
+================================================================================
+PART C: CLI MODES & LOGGING  (main)
+================================================================================
+
+When run from the command line, hybrid_retriever.py supports:
+  1. Single Query    : --query "..."
+  2. Batch Queries   : --queries-file queries.txt  (one query per line)
+  3. Interactive REPL: --interactive  (keeps FAISS, BM25, and ONNX loaded)
+  4. Metadata Filters: --filter-source JIRA,TeamSupport  and/or
+                       --filter client_name=ANZ --filter normalized_environment=Production
+  5. JSON Export     : --output-json results.json
+  6. Logging         : Automatically writes a datetime-stamped log file in
+                       scr/5__Retrieval/hybrid_retriever_YYYY-MM-DD_HH-MM-SS.log
+                       (disable with --no-log-file).
+
+
+================================================================================
+PART D: REAL WORKED EXAMPLE (WHY HYBRID RRF BEATS SINGLE-CHANNEL SEARCH)
+================================================================================
+
+Example 1 — Exact Ticket ID Query: "AF-TST-000001"
+  * Dense FAISS alone:
+      BGE embeddings treat all "AF-TST-XXXXXX" ticket numbers as semantically
+      similar, ranking the exact ticket AF-TST-000001 down at Rank #19 (D#19).
+  * Sparse BM25 alone:
+      Vocabulary-aware tokenization sees "af-tst-000001" exists verbatim in
+      the index and matches ONLY chunks referencing AF-TST-000001 (Rank #4).
+  * Hybrid RRF:
+      RRF(AF-TST-000001) = 0.5/(60+19) + 0.5/(60+4) = 0.006329 + 0.007813 = 0.014142
+      Other tickets (e.g., AF-TST-000023 at D#1) have NO sparse match:
+      RRF(AF-TST-000023) = 0.5/(60+1)  + 0          = 0.008197
+      Result: AF-TST-000001 cleanly jumps from #19 to #1! (Total time: 41.2ms)
+
+Example 2 — Conceptual + Technical Query:
+  "How do I configure CORS and JWT authentication in FIS Asset Finance?"
+  * Dense FAISS finds conceptually relevant authentication & security sections.
+  * Sparse BM25 boosts exact mentions of "CORS" and "JWT".
+  * 15 of the top 30 candidates overlap between dense and sparse.
+  * Top-5 returns both the JWT setup pages (Installation Guide pp. 45, 49, 50)
+    and the CORS configuration page (API Overview p. 11), each linked to its
+    full 2,200-3,600 character parent page in 60.9ms.
+
+
+================================================================================
+PART E: QUICK COMMAND & PYTHON USAGE REFERENCE
+================================================================================
+
+CLI Examples:
+  # Standard hybrid retrieval (Top-20 for Step 6 reranker)
+  .\.venv\Scripts\python.exe scr\5__Retrieval\hybrid_retriever.py --query "How do I configure CORS and JWT authentication?" --top-k 20
+
+  # Filtered lookup with parent deduplication
+  .\.venv\Scripts\python.exe scr\5__Retrieval\hybrid_retriever.py --query "promise-to-pay dunning" --filter-source JIRA,TeamSupport --deduplicate-parents --top-k 5
+
+  # Sparse-only (BM25) ablation (no ONNX model load, ~1ms search)
+  .\.venv\Scripts\python.exe scr\5__Retrieval\hybrid_retriever.py --query "RITM00000044" --mode sparse --top-k 5
+
+  # Interactive test session
+  .\.venv\Scripts\python.exe scr\5__Retrieval\hybrid_retriever.py --interactive --top-k 5
+
+Python API Example (for Step 6 reranker / Step 8 rag_pipeline):
+  from pathlib import Path
+  import importlib.util
+
+  spec = importlib.util.spec_from_file_location("hybrid_retriever", "scr/5__Retrieval/hybrid_retriever.py")
+  hr = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(hr)
+
+  retriever = hr.HybridRetriever.from_vector_db(warmup_embedder=True)
+  response = retriever.retrieve(
+      query="How do I configure JWT authentication for REST API?",
+      top_k=20,
+      mode="hybrid",
+      fusion_method="rrf",
+      include_parent=True,
+      deduplicate_parents=False,
+  )
+  # Pass response.passages (child .content) to Step 6 reranker
+  # Pass reranked .parent_content and .citation to Step 7 LLM service
+================================================================================

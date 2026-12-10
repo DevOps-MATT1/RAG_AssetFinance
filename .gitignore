@@ -1,2 +1,18 @@
-.log
+# Secrets & environment variables
 .env
+.env.*
+
+# Virtual environments
+.venv/
+venv/
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Log files
+*.log
+
+# Large generated embeddings (>50 MB GitHub warning threshold; rebuild via scr/3_Embedding/Embedding.py)
+scr/3_Embedding/Data/vector_embeddings.jsonl
