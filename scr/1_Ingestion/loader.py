@@ -19,7 +19,9 @@ import argparse
 import hashlib
 import json
 import logging
+import os
 import re
+import shutil
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -53,6 +55,7 @@ URL_RE = re.compile(r"https?://[^\s<>\"']+")
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DOCS_ROOT = PROJECT_ROOT / "Documentation"
 DEFAULT_LOG_DIR = Path(__file__).resolve().parent
+DEFAULT_INGEST_OUTPUT_PATH = DEFAULT_LOG_DIR / "output" / "ingested_documents.jsonl"
 
 DEFAULT_SOURCE_PATHS: dict[str, Path] = {
     "confluence": DEFAULT_DOCS_ROOT / "Confluence",
@@ -70,6 +73,13 @@ SOURCE_DIRECTORY_FALLBACKS: dict[str, tuple[str, ...]] = {
     "sharepoint": ("Sharepoint", "SharePoint"),
     "team_support": ("Team Support", "TeamSupport"),
 }
+
+PROCESSED_DIR_NAME = "Processed"
+FAILED_DIR_NAME = "Failed"
+EXCLUDED_SUBDIRS: frozenset[str] = frozenset({
+    PROCESSED_DIR_NAME.lower(),
+    FAILED_DIR_NAME.lower(),
+})
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +140,10 @@ class SourceLoadStats:
     directory: str
     files_discovered: int = 0
     files_processed: int = 0
+    files_failed: int = 0
     files_skipped: int = 0
+    files_moved_to_processed: int = 0
+    files_moved_to_failed: int = 0
     documents_loaded: int = 0
     errors: list[str] = field(default_factory=list)
     elapsed_seconds: float = 0.0
@@ -158,13 +171,114 @@ class LoadResult:
     def to_llamaindex_documents(self) -> list[Any]:
         return [doc.to_llamaindex_document() for doc in self.documents]
 
-    def save_jsonl(self, output_path: str | Path) -> Path:
-        """Persist loaded documents as UTF-8 JSONL (one JSON object per line)."""
+    def save_jsonl_with_stats(
+        self,
+        output_path: str | Path,
+        append: bool = True,
+    ) -> tuple[Path, dict[str, Any]]:
+        """Persist or incrementally amend loaded documents in a UTF-8 JSONL file.
+
+        When ``append=True`` and *output_path* already exists:
+          - New ``doc_id`` entries are appended to the file.
+          - Existing ``doc_id`` entries whose ``content_hash`` changed are updated in place.
+          - Unchanged ``doc_id`` entries are skipped without duplicating lines.
+          - If this run loaded 0 new documents, the existing file is left untouched.
+        """
         path = Path(output_path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("w", encoding="utf-8") as fh:
-            for doc in self.documents:
-                fh.write(json.dumps(doc.to_dict(), ensure_ascii=False) + "\n")
+
+        if not append or not path.exists():
+            with path.open("w", encoding="utf-8") as fh:
+                for doc in self.documents:
+                    fh.write(json.dumps(doc.to_dict(), ensure_ascii=False) + "\n")
+            return path, {
+                "path": str(path),
+                "mode": "overwrite" if not append else "create",
+                "added": len(self.documents),
+                "updated": 0,
+                "unchanged": 0,
+                "total_in_file": len(self.documents),
+            }
+
+        existing_records: list[dict[str, Any]] = []
+        existing_index: dict[str, tuple[int, str | None]] = {}
+        with path.open("r", encoding="utf-8") as fh:
+            for raw_line in fh:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                did = str(rec.get("doc_id") or "")
+                meta = rec.get("metadata") or {}
+                idx = len(existing_records)
+                existing_records.append(rec)
+                if did:
+                    existing_index[did] = (idx, meta.get("content_hash"))
+
+        if not self.documents:
+            return path, {
+                "path": str(path),
+                "mode": "append",
+                "added": 0,
+                "updated": 0,
+                "unchanged": 0,
+                "total_in_file": len(existing_records),
+            }
+
+        to_append: list[dict[str, Any]] = []
+        updated = 0
+        unchanged = 0
+
+        for doc in self.documents:
+            doc_dict = doc.to_dict()
+            new_hash = (doc.metadata or {}).get("content_hash")
+            if doc.doc_id in existing_index:
+                idx, old_hash = existing_index[doc.doc_id]
+                if new_hash is not None and old_hash == new_hash:
+                    unchanged += 1
+                    continue
+                existing_records[idx] = doc_dict
+                existing_index[doc.doc_id] = (idx, new_hash)
+                updated += 1
+            else:
+                to_append.append(doc_dict)
+
+        if updated > 0:
+            all_records = existing_records + to_append
+            with path.open("w", encoding="utf-8") as fh:
+                for rec in all_records:
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            total_in_file = len(all_records)
+        elif to_append:
+            needs_leading_newline = False
+            if path.stat().st_size > 0:
+                with path.open("rb") as rfh:
+                    rfh.seek(-1, os.SEEK_END)
+                    needs_leading_newline = rfh.read(1) != b"\n"
+            with path.open("a", encoding="utf-8") as fh:
+                if needs_leading_newline:
+                    fh.write("\n")
+                for rec in to_append:
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            total_in_file = len(existing_records) + len(to_append)
+        else:
+            total_in_file = len(existing_records)
+
+        return path, {
+            "path": str(path),
+            "mode": "append",
+            "added": len(to_append),
+            "updated": updated,
+            "unchanged": unchanged,
+            "total_in_file": total_in_file,
+        }
+
+    def save_jsonl(self, output_path: str | Path, append: bool = True) -> Path:
+        """Persist or amend loaded documents as UTF-8 JSONL (one JSON object per line)."""
+        path, _ = self.save_jsonl_with_stats(output_path, append=append)
         return path
 
     def summary_dict(self) -> dict[str, Any]:
@@ -207,6 +321,30 @@ def _sha256_short(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
+def _is_in_excluded_subdir(path: Path, root: Path) -> bool:
+    """Return True if *path* is inside a ``Processed`` or ``Failed`` subdirectory of *root*."""
+    try:
+        rel_parents = path.relative_to(root).parts[:-1]
+    except ValueError:
+        return False
+    return any(part.lower() in EXCLUDED_SUBDIRS for part in rel_parents)
+
+
+def _move_file_to_dir(file_path: Path, target_dir: Path) -> Path:
+    """Move *file_path* into *target_dir*, avoiding overwrites if a file with the same name exists."""
+    target_dir.mkdir(parents=True, exist_ok=True)
+    dest = target_dir / file_path.name
+    if dest.exists():
+        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        dest = target_dir / f"{file_path.stem}_{stamp}{file_path.suffix}"
+        counter = 1
+        while dest.exists():
+            dest = target_dir / f"{file_path.stem}_{stamp}_{counter}{file_path.suffix}"
+            counter += 1
+    shutil.move(str(file_path), str(dest))
+    return dest
+
+
 def _select_files(
     directory: Path,
     extensions: set[str],
@@ -214,14 +352,23 @@ def _select_files(
 ) -> tuple[list[Path], list[Path]]:
     """Return ``(selected_files, skipped_older_snapshots)`` from *directory*.
 
+    Files already located in ``Processed`` or ``Failed`` subdirectories are
+    excluded so previously handled files are never re-ingested.
+
     When ``latest_snapshot_only`` is True, files matching
     ``<prefix>_YYYY-MM-DD_HH-MM-SS.<ext>`` are grouped by ``(prefix, ext)`` and
     only the lexicographically newest timestamp snapshot is kept.
     """
-    candidates = sorted(
-        p for p in directory.rglob("*")
-        if p.is_file() and p.suffix.lower() in extensions
-    )
+    candidates: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(directory):
+        # Prune Processed and Failed folders in-place so they are never scanned
+        dirnames[:] = [d for d in sorted(dirnames) if d.lower() not in EXCLUDED_SUBDIRS]
+        current_dir = Path(dirpath)
+        for fname in sorted(filenames):
+            fpath = current_dir / fname
+            if fpath.suffix.lower() in extensions:
+                candidates.append(fpath)
+    candidates.sort()
     if not latest_snapshot_only:
         return candidates, []
 
@@ -288,7 +435,8 @@ def _extract_pdf_pages(
         except ImportError:
             import fitz as _pymupdf  # type: ignore
 
-        with _pymupdf.open(str(pdf_path)) as doc:
+        pdf_bytes = pdf_path.read_bytes()
+        with _pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
             total_pages = len(doc)
             raw_meta = doc.metadata or {}
             for key in ("title", "author", "subject", "creator", "creationDate"):
@@ -304,43 +452,45 @@ def _extract_pdf_pages(
     if backend == "pypdf":
         from pypdf import PdfReader  # type: ignore
 
-        reader = PdfReader(str(pdf_path))
-        total_pages = len(reader.pages)
-        raw_meta = reader.metadata or {}
-        for src_key, dst_key in (
-            ("/Title", "title"),
-            ("/Author", "author"),
-            ("/Subject", "subject"),
-            ("/Creator", "creator"),
-        ):
-            val = raw_meta.get(src_key)
-            if val:
-                pdf_meta[dst_key] = str(val).strip()
-        limit = min(total_pages, max_pages) if max_pages else total_pages
-        for idx in range(limit):
-            text = _normalize_text(reader.pages[idx].extract_text() or "")
-            pages.append((idx + 1, text))
-        return pages, total_pages, pdf_meta
-
-    if backend == "pdfplumber":
-        import pdfplumber  # type: ignore
-
-        with pdfplumber.open(str(pdf_path)) as pdf:
-            total_pages = len(pdf.pages)
-            raw_meta = pdf.metadata or {}
+        with pdf_path.open("rb") as fh:
+            reader = PdfReader(fh)
+            total_pages = len(reader.pages)
+            raw_meta = reader.metadata or {}
             for src_key, dst_key in (
-                ("Title", "title"),
-                ("Author", "author"),
-                ("Subject", "subject"),
-                ("Creator", "creator"),
+                ("/Title", "title"),
+                ("/Author", "author"),
+                ("/Subject", "subject"),
+                ("/Creator", "creator"),
             ):
                 val = raw_meta.get(src_key)
                 if val:
                     pdf_meta[dst_key] = str(val).strip()
             limit = min(total_pages, max_pages) if max_pages else total_pages
             for idx in range(limit):
-                text = _normalize_text(pdf.pages[idx].extract_text() or "")
+                text = _normalize_text(reader.pages[idx].extract_text() or "")
                 pages.append((idx + 1, text))
+        return pages, total_pages, pdf_meta
+
+    if backend == "pdfplumber":
+        import pdfplumber  # type: ignore
+
+        with pdf_path.open("rb") as fh:
+            with pdfplumber.open(fh) as pdf:
+                total_pages = len(pdf.pages)
+                raw_meta = pdf.metadata or {}
+                for src_key, dst_key in (
+                    ("Title", "title"),
+                    ("Author", "author"),
+                    ("Subject", "subject"),
+                    ("Creator", "creator"),
+                ):
+                    val = raw_meta.get(src_key)
+                    if val:
+                        pdf_meta[dst_key] = str(val).strip()
+                limit = min(total_pages, max_pages) if max_pages else total_pages
+                for idx in range(limit):
+                    text = _normalize_text(pdf.pages[idx].extract_text() or "")
+                    pages.append((idx + 1, text))
         return pages, total_pages, pdf_meta
 
     raise ValueError(f"Unsupported PDF backend: {backend}")
@@ -494,7 +644,8 @@ def _xml_text(element: ET.Element | None, path: str | None = None) -> str | None
 
 def _load_jira_xml_file(xml_path: Path, loaded_at: str) -> list[LoadedDocument]:
     """Parse JIRA RSS XML export into one ``LoadedDocument`` per issue."""
-    tree = ET.parse(xml_path)
+    with xml_path.open("rb") as fh:
+        tree = ET.parse(fh)
     root = tree.getroot()
     channel = root.find("channel")
     if channel is None:
@@ -846,11 +997,13 @@ class DataIngestionLoader:
         latest_snapshot_only: bool = True,
         max_pdf_pages: int | None = None,
         strict_pdf_backend: bool = False,
+        move_files: bool = True,
     ) -> None:
         self.docs_root = Path(docs_root) if docs_root else DEFAULT_DOCS_ROOT
         self.latest_snapshot_only = latest_snapshot_only
         self.max_pdf_pages = max_pdf_pages
         self.strict_pdf_backend = strict_pdf_backend
+        self.move_files = move_files
         self.source_paths = self._resolve_source_paths(source_paths)
         self.pdf_backend = _detect_pdf_backend()
 
@@ -902,6 +1055,46 @@ class DataIngestionLoader:
         stats.errors.append(msg)
         return None
 
+    def _handle_processed_file(
+        self,
+        path: Path,
+        source_dir: Path,
+        file_docs: list[LoadedDocument],
+        stats: SourceLoadStats,
+    ) -> None:
+        """Move a successfully processed file into ``<source_dir>/Processed``."""
+        if not self.move_files:
+            return
+        target_dir = source_dir / PROCESSED_DIR_NAME
+        try:
+            dest_path = _move_file_to_dir(path, target_dir)
+            for doc in file_docs:
+                doc.metadata["file_path"] = str(dest_path)
+            stats.files_moved_to_processed += 1
+            logger.info("%s: moved processed file %s -> %s", stats.source, path.name, dest_path)
+        except Exception as exc:
+            logger.exception("Failed moving processed file %s to %s", path, target_dir)
+            stats.errors.append(f"Move to {PROCESSED_DIR_NAME} failed for {path.name}: {exc}")
+
+    def _handle_failed_file(
+        self,
+        path: Path,
+        source_dir: Path,
+        stats: SourceLoadStats,
+    ) -> None:
+        """Record a failed file and move it into ``<source_dir>/Failed``."""
+        stats.files_failed += 1
+        if not self.move_files:
+            return
+        target_dir = source_dir / FAILED_DIR_NAME
+        try:
+            dest_path = _move_file_to_dir(path, target_dir)
+            stats.files_moved_to_failed += 1
+            logger.warning("%s: moved failed file %s -> %s", stats.source, path.name, dest_path)
+        except Exception as exc:
+            logger.exception("Failed moving errored file %s to %s", path, target_dir)
+            stats.errors.append(f"Move to {FAILED_DIR_NAME} failed for {path.name}: {exc}")
+
     def load_confluence(self) -> tuple[list[LoadedDocument], SourceLoadStats]:
         source_dir = self.source_paths["confluence"]
         stats = SourceLoadStats(source="confluence", directory=str(source_dir))
@@ -927,7 +1120,7 @@ class DataIngestionLoader:
 
         for path in pdf_files:
             if not backend:
-                stats.files_skipped += 1
+                self._handle_failed_file(path, source_dir, stats)
                 continue
             try:
                 category = (
@@ -946,9 +1139,11 @@ class DataIngestionLoader:
                 docs.extend(file_docs)
                 stats.files_processed += 1
                 logger.info("Confluence: loaded %d pages from %s", len(file_docs), path.name)
+                self._handle_processed_file(path, source_dir, file_docs, stats)
             except Exception as exc:
                 logger.exception("Failed loading Confluence PDF %s", path)
                 stats.errors.append(f"{path.name}: {exc}")
+                self._handle_failed_file(path, source_dir, stats)
 
         for path in other_files:
             try:
@@ -960,9 +1155,12 @@ class DataIngestionLoader:
                 )
                 docs.extend(file_docs)
                 stats.files_processed += 1
+                logger.info("Confluence: loaded text file %s", path.name)
+                self._handle_processed_file(path, source_dir, file_docs, stats)
             except Exception as exc:
                 logger.exception("Failed loading Confluence file %s", path)
                 stats.errors.append(f"{path.name}: {exc}")
+                self._handle_failed_file(path, source_dir, stats)
 
         stats.documents_loaded = len(docs)
         stats.elapsed_seconds = time.perf_counter() - t0
@@ -993,7 +1191,7 @@ class DataIngestionLoader:
 
         for path in pdf_files:
             if not backend:
-                stats.files_skipped += 1
+                self._handle_failed_file(path, source_dir, stats)
                 continue
             try:
                 file_docs = _load_pdf_file(
@@ -1007,9 +1205,11 @@ class DataIngestionLoader:
                 docs.extend(file_docs)
                 stats.files_processed += 1
                 logger.info("Sharepoint: loaded %d pages from %s", len(file_docs), path.name)
+                self._handle_processed_file(path, source_dir, file_docs, stats)
             except Exception as exc:
                 logger.exception("Failed loading Sharepoint PDF %s", path)
                 stats.errors.append(f"{path.name}: {exc}")
+                self._handle_failed_file(path, source_dir, stats)
 
         for path in text_files:
             try:
@@ -1022,9 +1222,11 @@ class DataIngestionLoader:
                 docs.extend(file_docs)
                 stats.files_processed += 1
                 logger.info("Sharepoint: loaded text file %s", path.name)
+                self._handle_processed_file(path, source_dir, file_docs, stats)
             except Exception as exc:
                 logger.exception("Failed loading Sharepoint text file %s", path)
                 stats.errors.append(f"{path.name}: {exc}")
+                self._handle_failed_file(path, source_dir, stats)
 
         stats.documents_loaded = len(docs)
         stats.elapsed_seconds = time.perf_counter() - t0
@@ -1052,9 +1254,11 @@ class DataIngestionLoader:
                 docs.extend(file_docs)
                 stats.files_processed += 1
                 logger.info("JIRA: loaded %d issues from %s", len(file_docs), path.name)
+                self._handle_processed_file(path, source_dir, file_docs, stats)
             except Exception as exc:
                 logger.exception("Failed loading JIRA XML %s", path)
                 stats.errors.append(f"{path.name}: {exc}")
+                self._handle_failed_file(path, source_dir, stats)
 
         stats.documents_loaded = len(docs)
         stats.elapsed_seconds = time.perf_counter() - t0
@@ -1082,9 +1286,11 @@ class DataIngestionLoader:
                 docs.extend(file_docs)
                 stats.files_processed += 1
                 logger.info("SNOW: loaded %d records from %s", len(file_docs), path.name)
+                self._handle_processed_file(path, source_dir, file_docs, stats)
             except Exception as exc:
                 logger.exception("Failed loading SNOW JSON %s", path)
                 stats.errors.append(f"{path.name}: {exc}")
+                self._handle_failed_file(path, source_dir, stats)
 
         stats.documents_loaded = len(docs)
         stats.elapsed_seconds = time.perf_counter() - t0
@@ -1118,9 +1324,11 @@ class DataIngestionLoader:
                 docs.extend(file_docs)
                 stats.files_processed += 1
                 logger.info("TeamSupport: loaded %d tickets from %s", len(file_docs), path.name)
+                self._handle_processed_file(path, source_dir, file_docs, stats)
             except Exception as exc:
                 logger.exception("Failed loading TeamSupport JSON %s", path)
                 stats.errors.append(f"{path.name}: {exc}")
+                self._handle_failed_file(path, source_dir, stats)
 
         stats.documents_loaded = len(docs)
         stats.elapsed_seconds = time.perf_counter() - t0
@@ -1196,8 +1404,21 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output",
         type=Path,
-        default=None,
-        help="Optional output JSONL path for persisted LoadedDocument records.",
+        default=DEFAULT_INGEST_OUTPUT_PATH,
+        help=(
+            "Output JSONL path for persisted LoadedDocument records "
+            f"(default: {DEFAULT_INGEST_OUTPUT_PATH}; new records are appended/amended by default)."
+        ),
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Overwrite --output from scratch instead of amending/appending new documents.",
+    )
+    parser.add_argument(
+        "--no-output",
+        action="store_true",
+        help="Skip writing ingested documents to the output JSONL file.",
     )
     parser.add_argument(
         "--all-snapshots",
@@ -1214,6 +1435,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--strict-pdf",
         action="store_true",
         help="Fail immediately if no PDF library (pymupdf/pypdf/pdfplumber) is installed.",
+    )
+    parser.add_argument(
+        "--no-move",
+        action="store_true",
+        help="Do not move processed/failed files into Processed/Failed subdirectories.",
     )
     parser.add_argument(
         "--log-level",
@@ -1284,6 +1510,7 @@ def main(argv: list[str] | None = None) -> int:
             latest_snapshot_only=not args.all_snapshots,
             max_pdf_pages=args.max_pdf_pages,
             strict_pdf_backend=args.strict_pdf,
+            move_files=not args.no_move,
         )
 
         logger.info(
@@ -1293,13 +1520,29 @@ def main(argv: list[str] | None = None) -> int:
         )
         result = loader.load_all(sources=sources)
 
-        if args.output:
-            saved = result.save_jsonl(args.output)
-            logger.info("Saved %d documents to %s", result.total_documents, saved)
+        ingest_file_stats: dict[str, Any] | None = None
+        if args.output and not args.no_output:
+            saved, ingest_file_stats = result.save_jsonl_with_stats(
+                args.output,
+                append=not args.overwrite,
+            )
+            logger.info(
+                "Ingest file (%s): added=%d | updated=%d | unchanged=%d | total=%d -> %s",
+                ingest_file_stats["mode"],
+                ingest_file_stats["added"],
+                ingest_file_stats["updated"],
+                ingest_file_stats["unchanged"],
+                ingest_file_stats["total_in_file"],
+                saved,
+            )
+
+        summary_payload = result.summary_dict()
+        if ingest_file_stats is not None:
+            summary_payload["ingest_file"] = ingest_file_stats
 
         summary_block = (
             "\n=== Ingestion Summary ===\n"
-            + json.dumps(result.summary_dict(), indent=2)
+            + json.dumps(summary_payload, indent=2)
             + "\n"
         )
         # Flush buffered log records before appending summary identically to both outputs

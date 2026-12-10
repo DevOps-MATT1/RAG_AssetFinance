@@ -33,6 +33,7 @@ import importlib.util
 import json
 import logging
 import math
+import os
 import re
 import sys
 import time
@@ -51,6 +52,9 @@ DEFAULT_DOCS_ROOT = PROJECT_ROOT / "Documentation"
 DEFAULT_CHUNKING_DIR = Path(__file__).resolve().parent
 DEFAULT_OUTPUT_DIR = DEFAULT_CHUNKING_DIR / "output"
 LOADER_SCRIPT_PATH = PROJECT_ROOT / "scr" / "1_Ingestion" / "loader.py"
+DEFAULT_INGEST_INPUT_PATH = (
+    PROJECT_ROOT / "scr" / "1_Ingestion" / "output" / "ingested_documents.jsonl"
+)
 
 # Defaults tuned for BAAI/bge-large-en-v1.5 & BAAI/bge-reranker (512-token max)
 DEFAULT_CHAR_CHUNK_SIZE = 1200         # ~300 tokens (safe with query + reranker)
@@ -316,19 +320,174 @@ class ChunkResult:
                 fh.write(json.dumps(chunk.to_dict(), ensure_ascii=False) + "\n")
         return path
 
-    def save_jsonl(self, output_path: str | Path) -> Path:
-        """Persist all emitted chunks as UTF-8 JSONL (one JSON object per line)."""
-        return self._write_jsonl(self.chunks, output_path)
+    @staticmethod
+    def _merge_or_append_jsonl(
+        chunks: Sequence[Chunk],
+        output_path: str | Path,
+        append: bool = True,
+        replaced_doc_ids: set[str] | None = None,
+    ) -> tuple[Path, dict[str, Any]]:
+        """Write or incrementally amend *chunks* into a UTF-8 JSONL file."""
+        path = Path(output_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        replaced = replaced_doc_ids or set()
+
+        if not append or not path.exists():
+            with path.open("w", encoding="utf-8") as fh:
+                for chunk in chunks:
+                    fh.write(json.dumps(chunk.to_dict(), ensure_ascii=False) + "\n")
+            return path, {
+                "path": str(path),
+                "mode": "overwrite" if not append else "create",
+                "added": len(chunks),
+                "replaced_chunks": 0,
+                "skipped_existing": 0,
+                "total_in_file": len(chunks),
+            }
+
+        existing_records: list[dict[str, Any]] = []
+        existing_chunk_ids: set[str] = set()
+        removed_count = 0
+
+        with path.open("r", encoding="utf-8") as fh:
+            for raw_line in fh:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                rec_doc_id = str(rec.get("doc_id") or "")
+                if replaced and rec_doc_id in replaced:
+                    removed_count += 1
+                    continue
+                existing_records.append(rec)
+                cid = str(rec.get("chunk_id") or "")
+                if cid:
+                    existing_chunk_ids.add(cid)
+
+        if not chunks and removed_count == 0:
+            return path, {
+                "path": str(path),
+                "mode": "append",
+                "added": 0,
+                "replaced_chunks": 0,
+                "skipped_existing": 0,
+                "total_in_file": len(existing_records),
+            }
+
+        to_append: list[dict[str, Any]] = []
+        skipped_existing = 0
+        for chunk in chunks:
+            if chunk.chunk_id in existing_chunk_ids:
+                skipped_existing += 1
+                continue
+            existing_chunk_ids.add(chunk.chunk_id)
+            to_append.append(chunk.to_dict())
+
+        if removed_count > 0:
+            all_records = existing_records + to_append
+            with path.open("w", encoding="utf-8") as fh:
+                for rec in all_records:
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            total_in_file = len(all_records)
+        elif to_append:
+            needs_leading_newline = False
+            if path.stat().st_size > 0:
+                with path.open("rb") as rfh:
+                    rfh.seek(-1, os.SEEK_END)
+                    needs_leading_newline = rfh.read(1) != b"\n"
+            with path.open("a", encoding="utf-8") as fh:
+                if needs_leading_newline:
+                    fh.write("\n")
+                for rec in to_append:
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            total_in_file = len(existing_records) + len(to_append)
+        else:
+            total_in_file = len(existing_records)
+
+        return path, {
+            "path": str(path),
+            "mode": "append",
+            "added": len(to_append),
+            "replaced_chunks": removed_count,
+            "skipped_existing": skipped_existing,
+            "total_in_file": total_in_file,
+        }
+
+    def save_jsonl(
+        self,
+        output_path: str | Path,
+        append: bool = True,
+        replaced_doc_ids: set[str] | None = None,
+    ) -> Path:
+        """Persist or incrementally amend all emitted chunks as UTF-8 JSONL."""
+        path, _ = self._merge_or_append_jsonl(
+            self.chunks,
+            output_path,
+            append=append,
+            replaced_doc_ids=replaced_doc_ids,
+        )
+        return path
+
+    def save_jsonl_with_stats(
+        self,
+        output_path: str | Path,
+        append: bool = True,
+        replaced_doc_ids: set[str] | None = None,
+    ) -> tuple[Path, dict[str, Any]]:
+        """Persist or amend chunks and return per-file write statistics."""
+        return self._merge_or_append_jsonl(
+            self.chunks,
+            output_path,
+            append=append,
+            replaced_doc_ids=replaced_doc_ids,
+        )
 
     def save_hierarchical_split(
         self,
         parents_path: str | Path,
         children_path: str | Path,
+        append: bool = True,
+        replaced_doc_ids: set[str] | None = None,
     ) -> tuple[Path, Path]:
-        """Persist parent and child chunks to separate JSONL files for docstore + vector indexing."""
-        p_path = self._write_jsonl(self.parent_chunks, parents_path)
-        c_path = self._write_jsonl(self.child_chunks, children_path)
+        """Persist or amend parent and child chunks to separate JSONL files."""
+        p_path, _ = self._merge_or_append_jsonl(
+            self.parent_chunks,
+            parents_path,
+            append=append,
+            replaced_doc_ids=replaced_doc_ids,
+        )
+        c_path, _ = self._merge_or_append_jsonl(
+            self.child_chunks,
+            children_path,
+            append=append,
+            replaced_doc_ids=replaced_doc_ids,
+        )
         return p_path, c_path
+
+    def save_hierarchical_split_with_stats(
+        self,
+        parents_path: str | Path,
+        children_path: str | Path,
+        append: bool = True,
+        replaced_doc_ids: set[str] | None = None,
+    ) -> tuple[Path, dict[str, Any], Path, dict[str, Any]]:
+        """Persist or amend parent and child chunks and return write stats for both."""
+        p_path, p_stats = self._merge_or_append_jsonl(
+            self.parent_chunks,
+            parents_path,
+            append=append,
+            replaced_doc_ids=replaced_doc_ids,
+        )
+        c_path, c_stats = self._merge_or_append_jsonl(
+            self.child_chunks,
+            children_path,
+            append=append,
+            replaced_doc_ids=replaced_doc_ids,
+        )
+        return p_path, p_stats, c_path, c_stats
 
     def summary_dict(self) -> dict[str, Any]:
         indexable = self.indexable_chunks
@@ -719,6 +878,73 @@ def _normalize_doc_input(doc: Any) -> tuple[str, str, dict[str, Any]]:
     if not doc_id:
         doc_id = str(metadata.get("doc_id") or _sha256_short(content))
     return doc_id, content, metadata
+
+
+def load_existing_chunk_doc_hashes(jsonl_path: str | Path) -> dict[str, str | None]:
+    """Read ``doc_id -> content_hash`` already present in an existing chunk JSONL file."""
+    path = Path(jsonl_path)
+    doc_hashes: dict[str, str | None] = {}
+    if not path.exists():
+        return doc_hashes
+
+    with path.open("r", encoding="utf-8") as fh:
+        for raw_line in fh:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            did = str(rec.get("doc_id") or "")
+            if did:
+                meta = rec.get("metadata") or {}
+                doc_hashes[did] = meta.get("content_hash")
+    return doc_hashes
+
+
+def filter_documents_for_incremental_chunking(
+    documents: Sequence[Any],
+    target_paths: Sequence[Path],
+) -> tuple[list[Any], set[str], int]:
+    """Return ``(docs_to_chunk, updated_doc_ids, skipped_unchanged_count)``.
+
+    A document is skipped only if its ``doc_id`` is already present in *every*
+    file in *target_paths* with an unchanged ``content_hash``.
+    """
+    if not target_paths or not all(p.exists() for p in target_paths):
+        return list(documents), set(), 0
+
+    per_file_hashes = [load_existing_chunk_doc_hashes(p) for p in target_paths]
+    common_doc_ids = set(per_file_hashes[0].keys())
+    for mapping in per_file_hashes[1:]:
+        common_doc_ids &= set(mapping.keys())
+
+    docs_to_chunk: list[Any] = []
+    updated_doc_ids: set[str] = set()
+    skipped_unchanged = 0
+
+    for doc in documents:
+        doc_id, _content, metadata = _normalize_doc_input(doc)
+        new_hash = metadata.get("content_hash")
+        if doc_id in common_doc_ids:
+            old_hashes = {m.get(doc_id) for m in per_file_hashes}
+            if len(old_hashes) == 1:
+                old_hash = next(iter(old_hashes))
+                if new_hash is None or old_hash == new_hash:
+                    skipped_unchanged += 1
+                    continue
+            updated_doc_ids.add(doc_id)
+            docs_to_chunk.append(doc)
+        else:
+            # If present in some files with a different hash, mark for replacement
+            for mapping in per_file_hashes:
+                if doc_id in mapping and new_hash is not None and mapping[doc_id] != new_hash:
+                    updated_doc_ids.add(doc_id)
+                    break
+            docs_to_chunk.append(doc)
+
+    return docs_to_chunk, updated_doc_ids, skipped_unchanged
 
 
 def load_documents_from_jsonl(jsonl_path: str | Path) -> list[dict[str, Any]]:
@@ -1219,8 +1445,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Optional input JSONL produced by scr/1_Ingestion/loader.py. "
-            "If omitted, loader.py is invoked directly."
+            f"Defaults to {DEFAULT_INGEST_INPUT_PATH} when present; otherwise loader.py is invoked."
         ),
+    )
+    parser.add_argument(
+        "--from-loader",
+        action="store_true",
+        help="Force invoking scr/1_Ingestion/loader.py directly instead of reading the persisted ingest JSONL.",
     )
     parser.add_argument(
         "--output",
@@ -1228,16 +1459,27 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Output JSONL path for chunks "
-            "(default: scr/2_Chunking/output/chunks_<strategy>.jsonl)."
+            "(default: scr/2_Chunking/output/chunks_<strategy>.jsonl; new chunks are appended/amended by default)."
         ),
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Overwrite existing chunk JSONL files from scratch instead of incrementally amending/appending.",
     )
     parser.add_argument(
         "--split-hierarchical",
         action="store_true",
+        default=True,
         help=(
-            "In hierarchical mode, also write separate *_parents.jsonl and "
-            "*_children.jsonl files alongside --output."
+            "In hierarchical mode, also write/amend separate *_parents.jsonl and "
+            "*_children.jsonl files alongside --output (enabled by default)."
         ),
+    )
+    parser.add_argument(
+        "--no-split-hierarchical",
+        action="store_true",
+        help="Disable writing separate *_parents.jsonl and *_children.jsonl files in hierarchical mode.",
     )
     parser.add_argument(
         "--unit",
@@ -1384,6 +1626,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.input:
             logger.info("Loading documents from JSONL: %s", args.input)
             documents = load_documents_from_jsonl(args.input)
+        elif not args.from_loader and DEFAULT_INGEST_INPUT_PATH.exists():
+            logger.info("Loading documents from default ingest JSONL: %s", DEFAULT_INGEST_INPUT_PATH)
+            documents = load_documents_from_jsonl(DEFAULT_INGEST_INPUT_PATH)
         else:
             sources = None if ("all" in [s.lower() for s in args.sources]) else args.sources
             logger.info("Loading documents via scr/1_Ingestion/loader.py from %s", args.docs_root)
@@ -1392,6 +1637,36 @@ def main(argv: list[str] | None = None) -> int:
                 sources=sources,
                 latest_snapshot_only=not args.all_snapshots,
                 max_pdf_pages=args.max_pdf_pages,
+            )
+
+        output_path = args.output or (DEFAULT_OUTPUT_DIR / f"chunks_{args.strategy}.jsonl")
+        split_hierarchical = (
+            args.strategy == "hierarchical"
+            and args.split_hierarchical
+            and not args.no_split_hierarchical
+        )
+        parents_path = output_path.with_name(f"{output_path.stem}_parents{output_path.suffix}")
+        children_path = output_path.with_name(f"{output_path.stem}_children{output_path.suffix}")
+
+        append_mode = not args.overwrite
+        total_input_docs = len(documents)
+        updated_doc_ids: set[str] = set()
+        skipped_existing_docs = 0
+
+        if append_mode:
+            target_paths = [output_path]
+            if split_hierarchical:
+                target_paths.extend([parents_path, children_path])
+            documents, updated_doc_ids, skipped_existing_docs = (
+                filter_documents_for_incremental_chunking(documents, target_paths)
+            )
+            logger.info(
+                "Incremental chunking: %d total doc(s) -> %d to chunk (%d new, %d updated), %d unchanged skipped",
+                total_input_docs,
+                len(documents),
+                len(documents) - len(updated_doc_ids),
+                len(updated_doc_ids),
+                skipped_existing_docs,
             )
 
         logger.info(
@@ -1414,25 +1689,54 @@ def main(argv: list[str] | None = None) -> int:
         )
         result = chunker.chunk_documents(documents)
 
-        output_path = args.output or (DEFAULT_OUTPUT_DIR / f"chunks_{args.strategy}.jsonl")
-        saved = result.save_jsonl(output_path)
-        logger.info("Saved %d chunks to %s", result.total_chunks, saved)
+        saved, main_file_stats = result.save_jsonl_with_stats(
+            output_path,
+            append=append_mode,
+            replaced_doc_ids=updated_doc_ids,
+        )
+        logger.info(
+            "Chunk file (%s): added=%d | replaced=%d | skipped=%d | total=%d -> %s",
+            main_file_stats["mode"],
+            main_file_stats["added"],
+            main_file_stats["replaced_chunks"],
+            main_file_stats["skipped_existing"],
+            main_file_stats["total_in_file"],
+            saved,
+        )
 
-        if args.strategy == "hierarchical" and args.split_hierarchical:
-            parents_path = output_path.with_name(f"{output_path.stem}_parents{output_path.suffix}")
-            children_path = output_path.with_name(f"{output_path.stem}_children{output_path.suffix}")
-            p_saved, c_saved = result.save_hierarchical_split(parents_path, children_path)
+        output_files_summary: dict[str, Any] = {"main": main_file_stats}
+        if split_hierarchical:
+            p_saved, p_stats, c_saved, c_stats = result.save_hierarchical_split_with_stats(
+                parents_path,
+                children_path,
+                append=append_mode,
+                replaced_doc_ids=updated_doc_ids,
+            )
+            output_files_summary["parents"] = p_stats
+            output_files_summary["children"] = c_stats
             logger.info(
-                "Saved hierarchical split: %d parents -> %s | %d children -> %s",
-                len(result.parent_chunks),
+                "Hierarchical split (%s): parents +%d (total %d -> %s) | children +%d (total %d -> %s)",
+                p_stats["mode"],
+                p_stats["added"],
+                p_stats["total_in_file"],
                 p_saved,
-                len(result.child_chunks),
+                c_stats["added"],
+                c_stats["total_in_file"],
                 c_saved,
             )
 
+        summary_payload = result.summary_dict()
+        summary_payload["incremental"] = {
+            "append_mode": append_mode,
+            "total_input_documents": total_input_docs,
+            "documents_skipped_existing": skipped_existing_docs,
+            "documents_updated": len(updated_doc_ids),
+            "output_files": output_files_summary,
+        }
+
         summary_block = (
             "\n=== Chunking Summary ===\n"
-            + json.dumps(result.summary_dict(), indent=2)
+            + json.dumps(summary_payload, indent=2)
             + "\n"
         )
         for handler in logging.getLogger().handlers:

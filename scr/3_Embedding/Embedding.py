@@ -360,9 +360,9 @@ def load_chunks_from_jsonl(
     return chunks, filtered_out
 
 
-def load_existing_chunk_ids(output_path: Path) -> set[str]:
-    """Read already-embedded ``chunk_id`` values from an existing output JSONL for ``--resume``."""
-    existing: set[str] = set()
+def load_existing_chunk_hashes(output_path: Path) -> dict[str, str | None]:
+    """Read already-embedded ``chunk_id -> content_hash`` pairs from an existing output JSONL."""
+    existing: dict[str, str | None] = {}
     if not output_path.exists():
         return existing
 
@@ -377,8 +377,43 @@ def load_existing_chunk_ids(output_path: Path) -> set[str]:
                 continue
             cid = record.get("chunk_id")
             if cid:
-                existing.add(str(cid))
+                meta = record.get("metadata") or {}
+                existing[str(cid)] = meta.get("content_hash")
     return existing
+
+
+def load_existing_chunk_ids(output_path: Path) -> set[str]:
+    """Read already-embedded ``chunk_id`` values from an existing output JSONL for incremental mode."""
+    return set(load_existing_chunk_hashes(output_path).keys())
+
+
+def _compact_jsonl_keep_latest_chunk_id(jsonl_path: Path) -> None:
+    """Rewrite *jsonl_path* keeping only the latest line for each ``chunk_id``."""
+    if not jsonl_path.exists():
+        return
+    ordered_lines: list[tuple[str | None, str]] = []
+    last_index: dict[str, int] = {}
+    with jsonl_path.open("r", encoding="utf-8") as fh:
+        for raw_line in fh:
+            line = raw_line.strip()
+            if not line:
+                continue
+            cid: str | None = None
+            try:
+                rec = json.loads(line)
+                if rec.get("chunk_id"):
+                    cid = str(rec["chunk_id"])
+            except json.JSONDecodeError:
+                pass
+            idx = len(ordered_lines)
+            ordered_lines.append((cid, line))
+            if cid is not None:
+                last_index[cid] = idx
+
+    with jsonl_path.open("w", encoding="utf-8") as fh:
+        for idx, (cid, line) in enumerate(ordered_lines):
+            if cid is None or last_index.get(cid) == idx:
+                fh.write(line + "\n")
 
 
 # ---------------------------------------------------------------------------
@@ -836,7 +871,7 @@ def run_embedding_pipeline(
     embedder: TextEmbedder,
     batch_size: int = 16,
     include_parents: bool = False,
-    resume: bool = False,
+    resume: bool = True,
     limit: int | None = None,
     log_text_chars: int = 200,
     request_delay_sec: float = 0.0,
@@ -852,7 +887,9 @@ def run_embedding_pipeline(
     if limit is not None and limit > 0:
         chunks = chunks[:limit]
 
-    existing_ids: set[str] = load_existing_chunk_ids(output_path) if resume else set()
+    existing_hashes: dict[str, str | None] = (
+        load_existing_chunk_hashes(output_path) if resume else {}
+    )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     file_mode = "a" if (resume and output_path.exists()) else "w"
 
@@ -864,8 +901,12 @@ def run_embedding_pipeline(
     )
     if limit is not None:
         logger.info("Applying --limit %d (processing %d chunk(s))", limit, len(chunks))
-    if existing_ids:
-        logger.info("Resume mode enabled: skipping %d already-embedded chunk(s)", len(existing_ids))
+    if existing_hashes:
+        logger.info(
+            "Incremental append mode: found %d already-embedded chunk(s) in %s",
+            len(existing_hashes),
+            output_path,
+        )
     logger.info(
         "Embedding model=%s | backend=%s | endpoint=%s | batch_size=%d | output=%s",
         embedder.model,
@@ -889,6 +930,7 @@ def run_embedding_pipeline(
     )
 
     pending: list[dict[str, Any]] = []
+    replaced_chunk_ids: set[str] = set()
     source_stats: dict[str, SourceEmbeddingStats] = {}
 
     def _get_source_stat(chunk_record: dict[str, Any]) -> SourceEmbeddingStats:
@@ -901,10 +943,14 @@ def run_embedding_pipeline(
     for record in chunks:
         stat = _get_source_stat(record)
         chunk_id = str(record["chunk_id"])
-        if chunk_id in existing_ids:
-            stat.chunks_skipped_existing += 1
-            summary.total_chunks_skipped_existing += 1
-            continue
+        if chunk_id in existing_hashes:
+            new_hash = (record.get("metadata") or {}).get("content_hash")
+            old_hash = existing_hashes[chunk_id]
+            if new_hash is None or old_hash == new_hash:
+                stat.chunks_skipped_existing += 1
+                summary.total_chunks_skipped_existing += 1
+                continue
+            replaced_chunk_ids.add(chunk_id)
         content = str(record.get("content") or "").strip()
         if not content:
             stat.chunks_skipped_empty += 1
@@ -933,7 +979,14 @@ def run_embedding_pipeline(
 
             if out_fh is None:
                 output_path.parent.mkdir(parents=True, exist_ok=True)
+                needs_leading_newline = False
+                if file_mode == "a" and output_path.exists() and output_path.stat().st_size > 0:
+                    with output_path.open("rb") as rfh:
+                        rfh.seek(-1, os.SEEK_END)
+                        needs_leading_newline = rfh.read(1) != b"\n"
                 out_fh = output_path.open(file_mode, encoding="utf-8")
+                if needs_leading_newline:
+                    out_fh.write("\n")
 
             for offset, (record, vector) in enumerate(zip(batch, vectors)):
                 global_idx = batch_start + offset + 1
@@ -993,6 +1046,14 @@ def run_embedding_pipeline(
     finally:
         if out_fh is not None:
             out_fh.close()
+
+    if replaced_chunk_ids and summary.total_chunks_embedded > 0:
+        _compact_jsonl_keep_latest_chunk_id(output_path)
+        logger.info(
+            "Updated %d modified chunk embedding(s) in %s",
+            len(replaced_chunk_ids),
+            output_path,
+        )
 
     for stat in source_stats.values():
         if stat.chunks_embedded > 0:
@@ -1150,7 +1211,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--resume",
         action="store_true",
-        help="Skip chunk_ids already present in --output and append remaining embeddings.",
+        default=True,
+        help="Skip unchanged chunk_ids already present in --output and append new embeddings (enabled by default).",
+    )
+    parser.add_argument(
+        "--rebuild",
+        "--overwrite",
+        dest="rebuild",
+        action="store_true",
+        help="Re-embed all chunks from scratch and overwrite --output instead of incrementally appending.",
     )
     parser.add_argument(
         "--limit",
@@ -1233,7 +1302,7 @@ def main(argv: list[str] | None = None) -> int:
             embedder=embedder,
             batch_size=args.batch_size,
             include_parents=args.include_parents,
-            resume=args.resume,
+            resume=not args.rebuild,
             limit=args.limit,
             log_text_chars=args.log_text_chars,
             request_delay_sec=args.request_delay,

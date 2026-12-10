@@ -5,7 +5,8 @@ Create Chunking python script in: scr\Ingestion\Chunker.py
 Chunker.py : Should implement text chunking logic
 
 1. Ingestion Data has been already done in : scr\1_Ingestion\loader.py
-2. Now we need to sSplit the text into chunks using a recursive text splitter
+    - The output chunker.py is : scr\2_Chunking\output\chunks_*.jsonl
+2. Now we need to Split the text into chunks using a recursive text splitter
 3. Apply overlap between chunks
 4. Save the chunks to a new JSONL file
 
