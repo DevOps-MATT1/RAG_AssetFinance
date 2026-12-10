@@ -119,7 +119,7 @@ class LoadedDocument:
     def to_llamaindex_document(self) -> Any:
         """Convert to ``llama_index.core.Document`` (lazy import)."""
         try:
-            from llama_index.core import Document as LIDocument
+            from llama_index.core import Document as LIDocument  # type: ignore
         except ImportError as exc:
             raise ImportError(
                 "llama-index-core is not installed. Install it with: pip install llama-index-core"

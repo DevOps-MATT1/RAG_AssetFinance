@@ -1,0 +1,25 @@
+# FIS Asset Finance RAG Pipeline - Python Dependencies
+# Install with: pip install -r requirement.txt
+
+# Step 1: Ingestion (PDF extraction)
+pymupdf==2.2               # Fast PDF text & metadata extraction in scr/1_Ingestion/loader.py (Confluence & SharePoint PDFs)
+
+# Step 3: Embedding (Local ONNX BAAI/bge-large-en-v1.5 via Hugging Face Hub)
+onnxruntime==1.32.0        # Runs BAAI/bge-large-en-v1.5 ONNX weights locally on CPU/GPU without API credits (scr/3_Embedding/Embedding.py)
+tokenizers==0.23.3         # Fast Rust-based tokenization & 512-token truncation/padding for ONNX embedding inference
+huggingface_hub==2.6.0     # Downloads & caches model.onnx, tokenizer.json, and pooling configs from Hugging Face Hub
+numpy==2.5.5               # Vector math, pooling, L2 normalization, and float32 matrix construction for Embedding.py & Vector_Store.py
+
+# Step 4: Vector DB (FAISS)
+faiss-cpu==1.16.1          # Persistent FAISS vector index (IndexIDMap2 / IndexFlatIP) for cosine similarity search in scr/4_VectorDB/Vector_Store.py
+
+# Orchestration / Document Interop (LangChain)
+langchain==1.5.3           # High-level RAG chains, retrievers, and LLM pipeline orchestration (Steps 5+)
+langchain-core==1.9.3      # Core Document schema used by to_langchain_document() converters in loader.py & Chunker.py
+
+# Optional dependencies (uncomment if needed)
+# tiktoken                 # Exact token counting in scr/2_Chunking/Chunker.py (--unit tokens)
+# pypdf                    # Alternative PDF backend for scr/1_Ingestion/loader.py
+# pdfplumber               # Alternative PDF backend for scr/1_Ingestion/loader.py
+# sentence-transformers    # Local SentenceTransformers backend (--backend local)
+# llama-index-core         # LoadedDocument / Chunk -> LlamaIndex Document/TextNode converters

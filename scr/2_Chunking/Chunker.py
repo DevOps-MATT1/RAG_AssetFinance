@@ -231,7 +231,7 @@ class Chunk:
     def to_llamaindex_document(self) -> Any:
         """Convert to ``llama_index.core.schema.TextNode`` (lazy import)."""
         try:
-            from llama_index.core.schema import TextNode
+            from llama_index.core.schema import TextNode  # type: ignore
         except ImportError as exc:
             raise ImportError(
                 "llama-index-core is not installed. Install it with: pip install llama-index-core"
