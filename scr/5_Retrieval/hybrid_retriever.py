@@ -1785,6 +1785,19 @@ def main(argv: list[str] | None = None) -> int:
         if log_path is not None:
             logger.info("Log file: %s", log_path)
 
+        interactive_mode = args.interactive
+        if not interactive_mode and not args.query and not args.queries_file:
+            if sys.stdin is not None and sys.stdin.isatty():
+                interactive_mode = True
+                logger.info(
+                    "No --query or --queries-file provided; defaulting to interactive mode "
+                    "(type a question at 'Query>', or 'exit' to quit)."
+                )
+            else:
+                raise ValueError(
+                    "Provide --query \"...\", --queries-file <path>, or --interactive."
+                )
+
         filters = parse_filter_args(args.filter_source, args.filters)
         retriever = HybridRetriever.from_vector_db(
             vector_db_dir=args.vector_db_dir,
@@ -1815,7 +1828,7 @@ def main(argv: list[str] | None = None) -> int:
 
         responses: list[RetrievalResponse] = []
 
-        if args.interactive:
+        if interactive_mode:
             logger.info("Entering interactive mode (type 'exit' or 'quit' to stop).")
             while True:
                 try:
@@ -1862,7 +1875,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             logger.info("Saved full retrieval JSON results to: %s", args.output_json)
 
-        if responses and not args.interactive:
+        if responses and not interactive_mode:
             summary_payload: Any = (
                 responses[0].to_dict(include_parent_content=args.include_parent_in_summary)
                 if len(responses) == 1

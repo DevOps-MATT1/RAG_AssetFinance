@@ -1,0 +1,160 @@
+================================================================================
+STEP-BY-STEP GUIDE: HOW reranker.py WORKS
+Project: FIS Asset Finance RAG Pipeline (Step 6 - Cross-Encoder Re-ranker)
+Script : scr/6_ReRanker/reranker.py
+================================================================================
+
+
+1. WHERE reranker.py FITS IN THE RAG PIPELINE
+--------------------------------------------------------------------------------
+Offline Indexing Pipeline (Already Built):
+  Step 1 (scr/1_Ingestion/loader.py)     -> Extracts raw text & metadata
+  Step 2 (scr/2_Chunking/Chunker.py)     -> Builds Parent + Child chunks
+  Step 3 (scr/3_Embedding/Embedding.py)  -> Embeds Child chunks with BAAI/bge-large-en-v1.5
+  Step 4 (scr/4_VectorDB/Vector_Store.py)-> Saves FAISS index + metadata + parent_docstore.jsonl
+
+Online Query & Answer Pipeline:
+  Step 5 (scr/5_Retrieval/hybrid_retriever.py) -> Dense FAISS + Sparse BM25 + RRF (Top-20 recall)
+  --> Step 6 (scr/6_ReRanker/reranker.py)        [THIS SCRIPT]
+        * Inputs : User query + Top-20 child passages from Step 5 (or JSON/LangChain Docs)
+        * Outputs: Top-5 high-precision reranked passages with expanded parent_content
+                   and renumbered [1]..[5] citations
+  Step 7 (scr/7_Generation/llm_service.py)     -> Grounded LLM answer using parent_content + citations
+  Step 8 (scr/8_Pipeline/rag_pipeline.py)      -> End-to-end orchestration & chat loop
+
+
+2. WHY A CROSS-ENCODER RE-RANKER? (BI-ENCODER VS. CROSS-ENCODER)
+--------------------------------------------------------------------------------
+  Step 5 (Bi-Encoder + BM25):
+    Encodes the query and each document INDEPENDENTLY -> fast search across 2,734
+    chunks (~60ms), optimized for HIGH RECALL (Top-20). Because the query and
+    passage never attend to each other token-by-token, subtle intent distinctions
+    (e.g., configuring CORS vs. calling an endpoint, or root cause vs. symptom)
+    can be missed in the top 5.
+
+  Step 6 (Cross-Encoder: BAAI/bge-reranker):
+    Concatenates each (query, child_passage) pair as a single Transformer sequence:
+        <s> Query </s></s> Child Passage </s>
+    Every query token attends to every passage token through all Transformer layers,
+    producing a calibrated relevance logit -> sigmoid probability in (0, 1).
+    Running it ONLY on Step 5's Top-20 candidates gives maximum precision at low
+    latency.
+
+
+3. HIGH-LEVEL EXECUTION FLOW (ASCII DIAGRAM)
+--------------------------------------------------------------------------------
+              Step 5 RetrievalResponse (Top-20 child passages, dedup=False)
+                                           |
+                                           v
+                       [1. NORMALIZE CANDIDATE INPUTS]
+                Accepts RetrievalResponse, RetrievedPassage list,
+                exported JSON dicts, LangChain Documents, or plain strings
+                                           |
+                                           v
+                  [2. PAIR TOKENIZATION (512-token window)]
+                Builds (query, child.content) pairs via Rust tokenizers
+                (child ~300 tokens fits safely without losing key context)
+                                           |
+                                           v
+                 [3. CROSS-ENCODER SCORING (BAAI/bge-reranker)]
+                Local ONNX Runtime (INT8 on CPU / FP16 on CUDA by default)
+                Outputs raw logit -> sigmoid probability in (0, 1)
+                                           |
+                                           v
+               [4. SORT, THRESHOLD & POST-RERANK PARENT DEDUP]
+                Ranks by rerank_score (optional blend with Step 5 RRF score)
+                Collapses sibling children sharing the same parent_id so the
+                Top-5 contains 5 UNIQUE parent pages/tickets for Step 7 LLM
+                                           |
+                                           v
+                [5. CLONE & RENUMBER CITATIONS ([1]..[Top-N])]
+                Updates citation_id without mutating Step 5 objects, computes
+                rank_delta (e.g., +11 when promoted from #12 -> #1)
+                                           |
+                                           v
+                  RerankResponse (Top-5 passages, parent_content,
+                       renumbered citations, latency telemetry)
+
+
+4. SUPPORTED BACKENDS & ZERO-DEPENDENCY LOCAL ONNX
+--------------------------------------------------------------------------------
+  1. local_onnx (Default — Zero New Dependencies):
+     Uses onnxruntime + tokenizers + huggingface_hub + numpy already in .venv.
+     Because official BAAI/bge-reranker-* Hugging Face repos only host PyTorch
+     weights, reranker.py automatically resolves them to verified ONNX Hub repos:
+       * BAAI/bge-reranker-base   -> Xenova/bge-reranker-base
+       * BAAI/bge-reranker-large  -> Xenova/bge-reranker-large
+       * BAAI/bge-reranker-v2-m3  -> onnx-community/bge-reranker-v2-m3-ONNX
+     Precision (--onnx-precision):
+       * auto (default): selects INT8 quantized ONNX on CPU (~279 MB, ~3-4x faster)
+                         and FP16/FP32 on CUDA GPU.
+       * int8 / fp32 / fp16: override explicitly if desired.
+
+  2. hf_inference:
+     Calls Hugging Face Serverless Text-Classification API with token from .env.
+
+  3. cohere_compatible:
+     Calls any Cohere / Jina / TEI / vLLM /rerank HTTP endpoint via --base-url.
+
+  4. local:
+     Uses sentence_transformers.CrossEncoder (lazy import if installed).
+
+
+5. PARENT-CHILD STRATEGY ACROSS STEPS 5 -> 6 -> 7
+--------------------------------------------------------------------------------
+  * Step 5 retrieves Top-20 child chunks with deduplicate_parents=False so the
+    cross-encoder can inspect every matching section of a long PDF or ticket.
+  * Step 6 scores each compact child chunk (.content, ~300 tokens), then applies
+    deduplicate_parents=True (default) AFTER scoring. If two sibling children from
+    Page 49 rank #2 and #4, only the highest-scoring child is kept, its
+    matched_child_ids records both children, and Page 49 is sent to the LLM ONCE.
+  * Step 7 calls rerank_response.format_context_for_llm(use_parent=True) to inject
+    the rich parent_content (~700-1,000 tokens) with clean [1]..[5] citations.
+
+
+6. QUICK CLI & PYTHON USAGE REFERENCE
+--------------------------------------------------------------------------------
+CLI Examples:
+  # End-to-end Step 5 (Top-20) -> Step 6 (Top-5) single query
+  .\.venv\Scripts\python.exe scr\6_ReRanker\reranker.py --query "How do I configure CORS and JWT authentication?" --retrieve-top-k 20 --top-n 5
+
+  # Filtered query (JIRA + TeamSupport only) with parent preview
+  .\.venv\Scripts\python.exe scr\6_ReRanker\reranker.py --query "promise-to-pay dunning" --filter-source JIRA,TeamSupport --top-n 5 --show-parent-preview
+
+  # Offline rerank of a previously exported Step 5 JSON file
+  .\.venv\Scripts\python.exe scr\6_ReRanker\reranker.py --input-json step5_results.json --top-n 5 --output-json step6_reranked.json
+
+  # Interactive retrieve + rerank REPL (or click Run in IDE with no arguments)
+  .\.venv\Scripts\python.exe scr\6_ReRanker\reranker.py --interactive --top-n 5
+
+  # Use the larger BAAI/bge-reranker-large model or FP32 precision
+  .\.venv\Scripts\python.exe scr\6_ReRanker\reranker.py --query "How do I configure JWT?" --model BAAI/bge-reranker-large --onnx-precision int8
+
+Python API Example (for Step 7 llm_service / Step 8 rag_pipeline):
+  import importlib.util
+  import sys
+
+  def load_mod(name, path):
+      spec = importlib.util.spec_from_file_location(name, path)
+      mod = importlib.util.module_from_spec(spec)
+      sys.modules[name] = mod
+      spec.loader.exec_module(mod)
+      return mod
+
+  hr_mod = load_mod("hybrid_retriever", "scr/5_Retrieval/hybrid_retriever.py")
+  rr_mod = load_mod("reranker", "scr/6_ReRanker/reranker.py")
+
+  retriever = hr_mod.HybridRetriever.from_vector_db(warmup_embedder=True)
+  reranker = rr_mod.CrossEncoderReranker(model="BAAI/bge-reranker-base", backend="local_onnx")
+  reranker.warmup()
+
+  retrieval_resp, rerank_resp = reranker.retrieve_and_rerank(
+      retriever=retriever,
+      query="How do I configure CORS and JWT authentication?",
+      retrieve_top_k=20,
+      rerank_top_n=5,
+      deduplicate_parents=True,
+  )
+  llm_context = rerank_resp.format_context_for_llm(use_parent=True)
+  citations = rerank_resp.citations()
+================================================================================

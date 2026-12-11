@@ -5,11 +5,11 @@
 # Step 1: Ingestion (PDF extraction)
 pymupdf==2.2               # Fast PDF text & metadata extraction in scr/1_Ingestion/loader.py (Confluence & SharePoint PDFs)
 
-# Step 3: Embedding (Local ONNX BAAI/bge-large-en-v1.5 via Hugging Face Hub)
-onnxruntime==1.32.0        # Runs BAAI/bge-large-en-v1.5 ONNX weights locally on CPU/GPU without API credits (scr/3_Embedding/Embedding.py)
-tokenizers==0.23.3         # Fast Rust-based tokenization & 512-token truncation/padding for ONNX embedding inference
-huggingface_hub==2.6.0     # Downloads & caches model.onnx, tokenizer.json, and pooling configs from Hugging Face Hub
-numpy==2.5.5               # Vector math, pooling, L2 normalization, and float32 matrix construction for Embedding.py & Vector_Store.py
+# Step 3 & Step 6: Local ONNX Inference (BAAI/bge-large-en-v1.5 embeddings & BAAI/bge-reranker cross-encoder via Hugging Face Hub)
+onnxruntime==1.32.0        # Runs BGE embedding (Step 3) and BGE reranker (Step 6) ONNX weights locally on CPU/GPU without API credits
+tokenizers==0.23.3         # Fast Rust-based tokenization & 512-token truncation/padding for ONNX embedding & cross-encoder pair inference
+huggingface_hub==2.6.0     # Downloads & caches ONNX models, tokenizer.json, and configs from Hugging Face Hub
+numpy==2.5.5               # Vector math, pooling, L2 normalization, and float32 tensor operations for Steps 3, 4, 5, and 6
 
 # Step 4: Vector DB (FAISS)
 faiss-cpu==1.16.1          # Persistent FAISS vector index (IndexIDMap2 / IndexFlatIP) for cosine similarity search in scr/4_VectorDB/Vector_Store.py
