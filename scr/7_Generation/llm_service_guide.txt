@@ -1,0 +1,147 @@
+================================================================================
+STEP-BY-STEP GUIDE: HOW llm_service.py WORKS
+Project: FIS Asset Finance RAG Pipeline (Step 7 - Grounded LLM Generation & Citations)
+Script : scr/7_Generation/llm_service.py
+================================================================================
+
+
+1. WHERE llm_service.py FITS IN THE RAG PIPELINE
+--------------------------------------------------------------------------------
+Offline Indexing Pipeline (Already Built):
+  Step 1 (scr/1_Ingestion/loader.py)     -> Extracts raw text & metadata
+  Step 2 (scr/2_Chunking/Chunker.py)     -> Builds Parent + Child chunks
+  Step 3 (scr/3_Embedding/Embedding.py)  -> Embeds Child chunks (BAAI/bge-large-en-v1.5)
+  Step 4 (scr/4_VectorDB/Vector_Store.py)-> Saves FAISS index + metadata + parent_docstore.jsonl
+
+Online Query & Answer Pipeline:
+  Step 5 (scr/5_Retrieval/hybrid_retriever.py) -> Dense FAISS + Sparse BM25 + RRF (Top-20)
+  Step 6 (scr/6_ReRanker/reranker.py)          -> Cross-encoder BAAI/bge-reranker (Top-20 -> Top-5)
+  --> Step 7 (scr/7_Generation/llm_service.py)   [THIS SCRIPT]
+        * Inputs : User question + Top-5 reranked passages (with parent_content & citations)
+                   + optional chat_history
+        * Outputs: Grounded answer with inline [1]..[N] citations, CitationVerification audit,
+                   structured VerifiedCitation cards, token usage, and latency telemetry
+  Step 8 (scr/8_Pipeline/rag_pipeline.py)      -> End-to-end orchestration & chat loop
+  Step 9 (scr/9_API/api.py)                    -> FastAPI /query & SSE streaming endpoints
+  Step 10 (scr/10_UI/chat_ui.py)               -> Chat UI with streamed answers & citation cards
+
+
+2. HIGH-LEVEL EXECUTION FLOW (ASCII DIAGRAM)
+--------------------------------------------------------------------------------
+            Step 6 RerankResponse (Top-5 unique parents + [1]..[5] citations)
+                                          |
+                                          v
+                    [1. NORMALIZE & CONFIDENCE GUARDRAIL]
+              Unifies Step 6 RerankResponse, Step 5 RetrievalResponse,
+              JSON dicts, or LangChain Docs. If empty or below
+              --min-rerank-prob, abstains cleanly (0 LLM tokens spent).
+                                          |
+                                          v
+                  [2. STRICT GROUNDED PROMPT & CONTEXT BUDGET]
+              Builds numbered ### [1]..[N] blocks using parent_content
+              (default, ~700-1,000 tokens each) + metadata headers
+              (chunk_id, source, client, env, version, linked JIRA/SNOW/TS).
+              Applies per-passage & total context char budgets.
+                                          |
+                                          v
+                    [3. MULTI-BACKEND LLM CALL / SSE STREAM]
+              Pure stdlib HTTP + retry/backoff + SSE streaming:
+                * hf_router (meta-llama/Llama-3.3-70B-Instruct)
+                * azure_openai (enterprise Azure OpenAI deployment)
+                * openai_compatible (OpenAI / Groq / Together / vLLM)
+                * ollama (local Ollama Llama 3)
+                * extractive (zero-network deterministic fallback)
+                                          |
+                                          v
+                [4. CITATION VERIFICATION & GROUNDING AUDIT]
+              Parses [1], [1, 2], [1][3], [1-3] from LLM output:
+                * Maps valid tags -> VerifiedCitation cards with mention_count
+                * Flags hallucinated tags (invalid_citation_ids)
+                * Computes is_grounded, coverage_ratio, grounding_warnings
+                                          |
+                                          v
+              GenerationResponse (answer, verified_citations, all_citations,
+                  verification, usage, latency)  OR  SSE StreamEvents
+
+
+3. SUPPORTED BACKENDS & .env CONFIGURATION
+--------------------------------------------------------------------------------
+  --backend auto (default) resolves credentials from .env in priority order:
+    1) azure_openai:
+         AZURE_OPENAI_ENDPOINT=https://<resource>.openai.azure.com
+         AZURE_OPENAI_API_KEY=<key>
+         AZURE_OPENAI_DEPLOYMENT=<deployment-name>
+         AZURE_OPENAI_API_VERSION=2024-10-21   # optional
+    2) openai_compatible:
+         OPENAI_API_KEY=<key>
+         OPENAI_MODEL=gpt-4o-mini              # optional
+         OPENAI_BASE_URL=https://...           # optional (Groq/Together/vLLM)
+    3) hf_router (Llama 3 70B via Hugging Face Router):
+         HUGGINGFACEHUB_API_TOKEN=<hf_token>
+         HF_LLM_MODEL=meta-llama/Llama-3.3-70B-Instruct  # optional
+    4) ollama (local, no API key needed):
+         Run with: --backend ollama --model llama3.1:8b
+    5) extractive (offline, zero-network grounded fallback):
+         Run with: --backend extractive
+         Or add --fallback-extractive to auto-fallback if API credits are exhausted.
+
+
+4. CONVERSATIONAL FOLLOW-UP REWRITING (FOR STEP 8)
+--------------------------------------------------------------------------------
+  GroundedLLMService.rewrite_followup_query(query, chat_history) resolves
+  conversational references ("What about in Production?", "Which JIRA bug
+  fixed that?") into standalone search queries before calling Step 5 retrieval,
+  while preserving exact enterprise IDs (AFEP-*, AFDEV-*, RITM*, AF-TST-*).
+
+
+5. QUICK CLI & PYTHON USAGE REFERENCE
+--------------------------------------------------------------------------------
+CLI Examples:
+  # End-to-end Step 5 -> Step 6 -> Step 7 (auto-detects .env backend; streams tokens)
+  .\.venv\Scripts\python.exe scr\7_Generation\llm_service.py --query "How do I configure CORS and JWT authentication?" --stream --fallback-extractive
+
+  # Explicitly target Azure OpenAI deployment
+  .\.venv\Scripts\python.exe scr\7_Generation\llm_service.py --backend azure_openai --query "How do I configure CORS?"
+
+  # Explicitly target Hugging Face Router Llama 3.3 70B
+  .\.venv\Scripts\python.exe scr\7_Generation\llm_service.py --backend hf_router --model meta-llama/Llama-3.3-70B-Instruct --query "Summarize ticket AF-TST-000001 and its linked JIRA bug"
+
+  # Explicitly target local Ollama
+  .\.venv\Scripts\python.exe scr\7_Generation\llm_service.py --backend ollama --model llama3.1:8b --query "How do I configure CORS?" --stream
+
+  # Offline zero-network extractive test (no LLM API credits needed)
+  .\.venv\Scripts\python.exe scr\7_Generation\llm_service.py --backend extractive --query "How do I configure CORS and JWT authentication?"
+
+  # Interactive multi-turn RAG chat REPL
+  .\.venv\Scripts\python.exe scr\7_Generation\llm_service.py --interactive --stream --fallback-extractive
+
+  # Offline generation from a saved Step 6 reranker JSON file
+  .\.venv\Scripts\python.exe scr\7_Generation\llm_service.py --input-json step6_reranked.json --output-json step7_answer.json
+
+Python API Example (for Step 8 rag_pipeline / Step 9 FastAPI):
+  import importlib.util
+  import sys
+
+  def load_mod(name, path):
+      spec = importlib.util.spec_from_file_location(name, path)
+      mod = importlib.util.module_from_spec(spec)
+      sys.modules[name] = mod
+      spec.loader.exec_module(mod)
+      return mod
+
+  hr_mod = load_mod("hybrid_retriever", "scr/5_Retrieval/hybrid_retriever.py")
+  rr_mod = load_mod("reranker", "scr/6_ReRanker/reranker.py")
+  llm_mod = load_mod("llm_service", "scr/7_Generation/llm_service.py")
+
+  retriever = hr_mod.HybridRetriever.from_vector_db(warmup_embedder=True)
+  reranker = rr_mod.CrossEncoderReranker(model="BAAI/bge-reranker-base", backend="local_onnx")
+  reranker.warmup()
+  llm = llm_mod.GroundedLLMService(backend="auto", fallback_to_extractive=True)
+
+  ret_resp, rr_resp, gen_resp = llm.answer_question(
+      query="How do I configure CORS and JWT authentication?",
+      retriever=retriever,
+      reranker=reranker,
+  )
+  print(gen_resp.format_markdown(include_sources=True))
+================================================================================
