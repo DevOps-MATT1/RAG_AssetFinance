@@ -1,0 +1,180 @@
+================================================================================
+STEP-BY-STEP GUIDE: HOW api.py WORKS
+Project: FIS Asset Finance RAG Pipeline (Step 9 - FastAPI HTTP & SSE Service)
+Script : scr/9_API/api.py
+================================================================================
+
+
+1. WHERE api.py FITS IN THE RAG PIPELINE
+--------------------------------------------------------------------------------
+Offline Indexing Pipeline (Already Built):
+  Step 1 (scr/1_Ingestion/loader.py)     -> Extracts raw text & metadata
+  Step 2 (scr/2_Chunking/Chunker.py)     -> Builds Parent + Child chunks
+  Step 3 (scr/3_Embedding/Embedding.py)  -> Embeds Child chunks (BAAI/bge-large-en-v1.5)
+  Step 4 (scr/4_VectorDB/Vector_Store.py)-> Saves FAISS index + metadata + parent_docstore.jsonl
+
+Online Query & Answer Pipeline:
+  Step 5 (scr/5_Retrieval/hybrid_retriever.py) -> Dense FAISS + Sparse BM25 + RRF (Top-20)
+  Step 6 (scr/6_ReRanker/reranker.py)          -> Cross-encoder BAAI/bge-reranker (Top-20 -> Top-5)
+  Step 7 (scr/7_Generation/llm_service.py)     -> Grounded LLM generation + inline citation verification
+  Step 8 (scr/8_Pipeline/rag_pipeline.py)      -> Multi-turn memory, follow-up rewrite, feedback & telemetry
+  --> Step 9 (scr/9_API/api.py)                 [THIS SCRIPT]
+        * Wraps Step 8 RAGPipeline in a FastAPI ASGI service
+        * Exposes REST endpoints (/query, /sessions, /feedback, /health, /ready, /metrics)
+        * Streams real-time stage progress & LLM token deltas over SSE (/query/stream)
+        * Runs blocking ONNX/FAISS/LLM stages off the event loop via threadpool + asyncio.Queue
+        * Adds CORS, request tracing (X-Request-ID, X-Process-Time-Ms), concurrency semaphore,
+          optional API key auth, and uniform JSON error envelopes
+  Step 10 (scr/10_UI/chat_ui.py)               -> Interactive Chat UI consuming this API
+
+
+2. HIGH-LEVEL HTTP & SSE EXECUTION FLOW (ASCII DIAGRAM)
+--------------------------------------------------------------------------------
+                    Step 10 Chat UI / HTTP Client / curl
+                                     |
+                   +-----------------+-----------------+
+                   |                                   |
+                   v                                   v
+            POST /query                       POST /query/stream
+                   |                                   |
+                   v                                   v
+     [FastAPI Middleware: CORS, Auth,       [FastAPI Middleware: CORS, Auth,
+      X-Request-ID, Timing, Semaphore]       X-Request-ID, Timing, Semaphore]
+                   |                                   |
+                   v                                   v
+       run_in_threadpool(pipe.ask)         Worker Thread -> asyncio.Queue
+                   |                       (pipe.ask_stream() iterator)
+                   v                                   |
+      Step 8 RAGPipeline (Steps 5->6->7)               v
+       1. Query Rewrite (Turn 2+)           SSE Frames (text/event-stream):
+       2. Hybrid Retrieval (FAISS+BM25)       event: status
+       3. Cross-Encoder Reranking             event: rewrite
+       4. Grounded LLM + Citations            event: retrieval
+       5. Follow-Ups + Session + Telemetry    event: rerank
+                   |                          event: token   (streamed deltas)
+                   v                          event: final   (full QueryResponse)
+        JSON QueryResponse (200 OK)
+
+
+3. COMPLETE ENDPOINT REFERENCE
+--------------------------------------------------------------------------------
+  Operational:
+    GET  /                              Service metadata & endpoint directory
+    GET  /docs                          Interactive OpenAPI / Swagger UI
+    GET  /health                        Full component readiness (FAISS, BM25, Reranker, LLM)
+                                        & live telemetry (200 OK when healthy, 503 otherwise)
+    GET  /ready                         Lightweight readiness check (200 OK / 503)
+    GET  /metrics                       Live avg/p50/p95/max latency, grounding & token stats
+
+  RAG Query:
+    POST /query                         Synchronous end-to-end grounded RAG Q&A
+    POST /query/stream                  Real-time SSE streaming (stage progress + live tokens)
+
+  Multi-Turn Sessions:
+    GET    /sessions                    List all active & persisted conversation sessions
+    POST   /sessions                    Create/initialize a session with optional filters/metadata
+    GET    /sessions/{session_id}       Get full session transcript, rewrites, citations & feedback
+    PATCH  /sessions/{session_id}/filters  Update or clear sticky session metadata filters
+    PUT    /sessions/{session_id}/filters  Replace or clear sticky session metadata filters
+    POST   /sessions/{session_id}/reset Clear conversation turns while keeping session & filters
+    DELETE /sessions/{session_id}       Delete a session from memory and disk
+
+  Feedback Loop:
+    POST /feedback                      Record user turn feedback (up | down | neutral,
+                                        optional comment, corrected_answer, tags) -> feedback.jsonl
+
+
+4. SSE EVENT CONTRACT FOR STEP 10 CHAT UI (POST /query/stream)
+--------------------------------------------------------------------------------
+  Each SSE frame follows standard EventSource format:
+    id: <sequence_number>
+    event: <event_type>
+    data: <json_payload>
+
+  Event sequence for a normal turn:
+    1. event: status     -> {"type": "status", "stage": "rewrite", "data": {"session_id": "...", "message": "..."}}
+    2. event: rewrite    -> {"type": "rewrite", "stage": "rewrite", "data": {"original_query": "...", "effective_query": "...", "was_rewritten": true, ...}}
+    3. event: status     -> {"type": "status", "stage": "retrieval", "data": {"message": "..."}}
+    4. event: retrieval  -> {"type": "retrieval", "stage": "retrieval", "data": {"mode": "hybrid", "returned_count": 20, "latency_ms": ...}}
+    5. event: rerank     -> {"type": "rerank", "stage": "rerank", "data": {"enabled": true, "returned_count": 5, "top_probability": 0.99, "latency_ms": ...}}
+    6. event: status     -> {"type": "status", "stage": "generation", "data": {"message": "..."}}
+    7. event: token      -> {"type": "token", "stage": "generation", "delta": "..."}  (repeated)
+    8. event: final      -> {"type": "final", "stage": "complete", "response": { ...full QueryResponse... }}
+
+  If an error occurs mid-stream:
+    event: error         -> {"type": "error", "stage": "error", "data": {"error": "...", "message": "..."}}
+
+
+5. ENVIRONMENT VARIABLES (RAG_API_*)
+--------------------------------------------------------------------------------
+  RAG_API_HOST                      Bind host (default: 127.0.0.1)
+  RAG_API_PORT                      Bind port (default: 8000)
+  RAG_API_CORS_ORIGINS              Comma-separated origins (default: *)
+  RAG_API_KEY                       Optional API key (X-API-Key or Authorization: Bearer <key>)
+  RAG_API_MAX_CONCURRENT_QUERIES    Concurrency guard (default: 4)
+  RAG_API_WARMUP                    Pre-warm ONNX models at startup (default: 1)
+  RAG_API_SESSION_DIR               Session & feedback persistence folder (or 'none' for memory)
+  RAG_API_TELEMETRY_JSONL           Telemetry JSONL path (or 'none' to disable)
+  RAG_API_LLM_BACKEND               auto | hf_router | azure_openai | openai_compatible | ollama | extractive
+  RAG_API_FALLBACK_EXTRACTIVE       Fall back to grounded extractive summary on LLM error (default: 1)
+  RAG_API_ENABLE_RERANKER           Enable Step 6 cross-encoder reranker (default: 1)
+  RAG_API_RETRIEVE_TOP_K            Step 5 top-K candidates (default: 20)
+  RAG_API_RERANK_TOP_N              Step 6 top-N passages (default: 5)
+
+
+6. QUICK START & CLIENT EXAMPLES
+--------------------------------------------------------------------------------
+Start Server (Recommended CLI — supports all pipeline flags):
+  .\.venv\Scripts\python.exe scr\9_API\api.py --host 127.0.0.1 --port 8000
+
+Start Server in Offline Extractive Mode (no external LLM API calls):
+  .\.venv\Scripts\python.exe scr\9_API\api.py --backend extractive --port 8000
+
+Start Server via Uvicorn directly (useful with --reload or production process managers):
+  .\.venv\Scripts\python.exe -m uvicorn api:app --app-dir scr/9_API --host 127.0.0.1 --port 8000
+
+PowerShell Probe Examples:
+  # 1. Health check
+  Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Depth 5
+
+  # 2. Synchronous multi-turn query (Turn 1)
+  $r1 = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/query `
+    -ContentType "application/json" `
+    -Body '{"query": "Summarize TeamSupport ticket AF-TST-000001 and its root cause."}'
+  $r1.answer
+  $r1.suggested_followups
+
+  # 3. Follow-up query reusing session_id (Turn 2)
+  $r2 = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/query `
+    -ContentType "application/json" `
+    -Body (@{ query = "Which linked JIRA issue fixed that?"; session_id = $r1.session_id } | ConvertTo-Json)
+  $r2.effective_query
+
+  # 4. Submit feedback on Turn 2
+  Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/feedback `
+    -ContentType "application/json" `
+    -Body (@{ session_id = $r2.session_id; turn_id = $r2.turn_id; rating = "up"; comment = "Accurate JIRA link" } | ConvertTo-Json)
+
+  # 5. Stream SSE tokens with curl.exe
+  curl.exe -N -X POST http://127.0.0.1:8000/query/stream ^
+    -H "Content-Type: application/json" ^
+    -d "{\"query\":\"How do I configure CORS in FIS Asset Finance?\"}"
+
+Python Client Example (for Step 10 Chat UI):
+  import json
+  import httpx
+
+  with httpx.stream(
+      "POST",
+      "http://127.0.0.1:8000/query/stream",
+      json={"query": "Summarize TeamSupport ticket AF-TST-000001."},
+      timeout=120.0,
+  ) as resp:
+      for line in resp.iter_lines():
+          if line.startswith("data: "):
+              ev = json.loads(line[6:])
+              if ev["type"] == "token":
+                  print(ev["delta"], end="", flush=True)
+              elif ev["type"] == "final":
+                  print("\nCitations:", [c["display_label"] for c in ev["response"]["verified_citations"]])
+================================================================================

@@ -18,6 +18,11 @@ faiss-cpu==1.16.1          # Persistent FAISS vector index (IndexIDMap2 / IndexF
 langchain==1.5.3           # High-level RAG chains, retrievers, and LLM pipeline orchestration (Steps 5+)
 langchain-core==1.9.3      # Core Document schema used by to_langchain_document() converters in loader.py & Chunker.py
 
+# Step 9: FastAPI HTTP & SSE Streaming API Service
+fastapi==0.168.0           # REST + SSE streaming endpoints (/query, /query/stream, /sessions, /feedback, /health, /metrics) in scr/9_API/api.py
+uvicorn==0.56.0            # ASGI server running scr/9_API/api.py
+httpx==0.29.0              # HTTP/SSE client & FastAPI TestClient backend for API testing and Step 10 UI integration
+
 # Optional dependencies (uncomment if needed)
 # tiktoken                 # Exact token counting in scr/2_Chunking/Chunker.py (--unit tokens)
 # pypdf                    # Alternative PDF backend for scr/1_Ingestion/loader.py
