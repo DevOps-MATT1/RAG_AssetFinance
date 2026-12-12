@@ -1,0 +1,158 @@
+================================================================================
+STEP-BY-STEP GUIDE: HOW rag_pipeline.py WORKS
+Project: FIS Asset Finance RAG Pipeline (Step 8 - Feedback Loop & Orchestration)
+Script : scr/8_Pipeline/rag_pipeline.py
+================================================================================
+
+
+1. WHERE rag_pipeline.py FITS IN THE RAG PIPELINE
+--------------------------------------------------------------------------------
+Offline Indexing Pipeline (Already Built):
+  Step 1 (scr/1_Ingestion/loader.py)     -> Extracts raw text & metadata
+  Step 2 (scr/2_Chunking/Chunker.py)     -> Builds Parent + Child chunks
+  Step 3 (scr/3_Embedding/Embedding.py)  -> Embeds Child chunks (BAAI/bge-large-en-v1.5)
+  Step 4 (scr/4_VectorDB/Vector_Store.py)-> Saves FAISS index + metadata + parent_docstore.jsonl
+
+Online Query & Answer Pipeline:
+  Step 5 (scr/5_Retrieval/hybrid_retriever.py) -> Dense FAISS + Sparse BM25 + RRF (Top-20)
+  Step 6 (scr/6_ReRanker/reranker.py)          -> Cross-encoder BAAI/bge-reranker (Top-20 -> Top-5)
+  Step 7 (scr/7_Generation/llm_service.py)     -> Grounded LLM generation + inline citation verification
+  --> Step 8 (scr/8_Pipeline/rag_pipeline.py)    [THIS SCRIPT]
+        * Orchestrates the complete online chain:
+            Query Rewrite -> Hybrid Retrieval -> Cross-Encoder Reranking
+            -> Grounded LLM Generation -> Citation Audit -> Follow-Up Suggestions
+        * Manages thread-safe multi-turn conversation sessions & sticky filters
+        * Implements the Feedback Loop (Answer -> User Question):
+            - Grounded follow-up suggestions from cross-linked JIRA/SNOW/TS IDs
+            - Explicit user turn feedback (up/down/neutral + comment + tags)
+        * Logs end-to-end & per-stage latency telemetry (avg/p50/p95/max + JSONL)
+        * Exposes health() and SSE-ready ask_stream() for Step 9 FastAPI & Step 10 UI
+  Step 9 (scr/9_API/api.py)                    -> FastAPI /query, /query/stream, /sessions, /feedback, /health
+  Step 10 (scr/10_UI/chat_ui.py)               -> Chat UI with streamed answers, citations & feedback
+
+
+2. HIGH-LEVEL EXECUTION FLOW (ASCII DIAGRAM)
+--------------------------------------------------------------------------------
+                       User Question (+ session_id, optional filters)
+                                            |
+                                            v
+                  [1. SESSION MEMORY & FOLLOW-UP QUERY REWRITE]
+            Loads bounded chat_history (default 6 turns) & sticky filters.
+            - Turn 1: skips rewrite (0ms overhead).
+            - Turn 2+: calls Step 7 rewrite_followup_query() (LLM) with a
+              deterministic offline heuristic fallback preserving FIS IDs
+              (AFEP-*, AFDEV-*, RITM*, AF-TST-*, CNH-*, XML tags, filenames).
+                                            |
+                                            v
+                  [2. STEP 5: HYBRID RETRIEVAL (Top-20)]
+            Dense FAISS (BAAI/bge-large-en-v1.5) + Sparse BM25 + RRF fusion
+            + Parent expansion from parent_docstore.jsonl.
+                                            |
+                                            v
+                 [3. STEP 6: CROSS-ENCODER RERANKING (Top-20 -> Top-5)]
+            BAAI/bge-reranker-base (local ONNX INT8) scores child passages,
+            deduplicates sibling parents, and renumbers citations [1]..[5].
+            (Optional --no-rerank flag bypasses this stage for ablations.)
+                                            |
+                                            v
+               [4. STEP 7: GROUNDED LLM GENERATION & CITATION AUDIT]
+            Builds budgeted parent context prompt + chat_history -> calls LLM
+            (sync or SSE stream) -> verifies inline [1]..[N] citations.
+                                            |
+                                            v
+              [5. FEEDBACK LOOP, PERSISTENCE & END-TO-END TELEMETRY]
+            * Generates zero-cost grounded follow-up questions from cross-linked
+              JIRA/SNOW/TeamSupport metadata & citations (Answer -> Next Question)
+            * Persists ConversationTurn to SessionManager (and optional JSON)
+            * Aggregates end-to-end & per-stage latency (and optional JSONL)
+            * Captures user ratings via record_feedback() -> feedback.jsonl
+                                            |
+                                            v
+               PipelineResponse (sync)  OR  PipelineStreamEvent stream (SSE)
+
+
+3. KEY CLASSES & DATA MODELS (FOR STEP 9 API & STEP 10 UI)
+--------------------------------------------------------------------------------
+  * PipelineConfig      : Unified configuration for Steps 5, 6, 7, and 8.
+  * RAGPipeline         : Main orchestrator:
+      - ask(...)        -> PipelineResponse (sync end-to-end turn)
+      - ask_stream(...) -> Iterator[PipelineStreamEvent] (SSE stage + token events)
+      - ask_batch(...)  -> Batch or scripted multi-turn execution
+      - record_feedback(session_id, turn_id, rating, comment, corrected_answer, tags)
+      - get_session / list_sessions / set_session_filters / reset_session / delete_session
+      - get_metrics()   -> Latency percentiles (avg/p50/p95/max), grounded/rewrite rates, tokens
+      - health()        -> Component readiness & vector/BM25/reranker/LLM status
+  * SessionManager      : Thread-safe session & feedback store (optional disk persistence).
+  * TelemetryAggregator : Thread-safe metrics + optional JSONL telemetry writer.
+  * PipelineStreamEvent : Events with type in:
+      "status" | "rewrite" | "retrieval" | "rerank" | "token" | "final" | "error"
+      Each event has .to_sse_dict() for Step 9 FastAPI Server-Sent Events.
+
+
+4. INTERACTIVE CHAT REPL COMMANDS
+--------------------------------------------------------------------------------
+  When launched with --interactive (or with no query flags in a terminal):
+    /followup <n>                Ask suggested follow-up #n from the last answer
+    /feedback up|down [comment]  Record user rating on the previous turn
+    /filter key=value            Set a sticky session metadata filter (e.g. source_system=JIRA)
+    /filter clear                Clear sticky session filters
+    /history                     Print session turns, rewrites, citations, and latency
+    /metrics                     Print live latency percentiles, rewrite & grounding stats
+    /health                      Print loaded pipeline component health JSON
+    /export <path.json>          Export complete session transcript to JSON
+    /reset (or reset)            Clear conversation history in the current session
+    /exit  (or exit)             Quit
+
+
+5. QUICK CLI & PYTHON USAGE REFERENCE
+--------------------------------------------------------------------------------
+CLI Examples:
+  # Single end-to-end query (auto-detects .env LLM backend; live token streaming)
+  .\.venv\Scripts\python.exe scr\8_Pipeline\rag_pipeline.py --query "How do I configure CORS and JWT authentication in FIS Asset Finance?" --stream --fallback-extractive
+
+  # Scripted multi-turn conversation (tests Follow-Up Query Rewriting & Chat Memory)
+  .\.venv\Scripts\python.exe scr\8_Pipeline\rag_pipeline.py ^
+      --conversation "Summarize TeamSupport ticket AF-TST-000001 and its root cause." ^
+      --conversation "Which JIRA bug fixed that issue and what version was it resolved in?" ^
+      --stream --fallback-extractive
+
+  # Interactive multi-turn RAG chat with persisted sessions & latency telemetry JSONL
+  .\.venv\Scripts\python.exe scr\8_Pipeline\rag_pipeline.py --interactive --stream --fallback-extractive ^
+      --session-dir scr\8_Pipeline\sessions --telemetry-jsonl scr\8_Pipeline\telemetry.jsonl
+
+  # Offline zero-network test using deterministic extractive mode
+  .\.venv\Scripts\python.exe scr\8_Pipeline\rag_pipeline.py --backend extractive ^
+      --conversation "What caused AF-TST-000001?" ^
+      --conversation "What about the linked JIRA issue?"
+
+Python API Example (for Step 9 FastAPI api.py):
+  import importlib.util
+  import sys
+
+  spec = importlib.util.spec_from_file_location("rag_pipeline", "scr/8_Pipeline/rag_pipeline.py")
+  pipe_mod = importlib.util.module_from_spec(spec)
+  sys.modules["rag_pipeline"] = pipe_mod
+  spec.loader.exec_module(pipe_mod)
+
+  config = pipe_mod.PipelineConfig(
+      llm_backend="auto",
+      fallback_to_extractive=True,
+      session_store_dir="scr/8_Pipeline/sessions",
+      telemetry_jsonl_path="scr/8_Pipeline/telemetry.jsonl",
+  )
+  pipeline = pipe_mod.RAGPipeline(config=config)
+
+  # Turn 1
+  resp1 = pipeline.ask("Summarize TeamSupport ticket AF-TST-000001.")
+  print(resp1.format_markdown(include_sources=True, include_followups=True, include_latency=True))
+
+  # Turn 2 (same session -> automatic follow-up rewriting)
+  resp2 = pipeline.ask("Which JIRA bug fixed that?", session_id=resp1.session_id)
+  print("Rewritten:", resp2.effective_query)
+
+  # Capture user feedback
+  pipeline.record_feedback(resp2.session_id, resp2.turn_id, rating="up", comment="Accurate JIRA link")
+
+  # Inspect health & end-to-end latency metrics
+  print(pipeline.health())
+================================================================================
